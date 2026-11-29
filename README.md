@@ -31,11 +31,11 @@ One image carries the kernels for sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx)
 
 `:latest` tracks the main branch; each release also ships a versioned tag if you want to pin. Check [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) or [Github](https://github.com/wtdcode/vllm-backport/tags) for available tags.
 
-The image is built on CUDA 13.0 (torch 2.14+cu130). Only the host driver has to match, not the CUDA toolkit installed on the host:
+Host driver requirements (the image is CUDA 13.0):
 
 - Driver 580 or newer: runs as is.
-- Driver 535 / 550 / 565 / 570 / 575 (`nvidia-smi` reports CUDA 12.x) on datacenter or professional GPUs (A100, A800, A6000, L20, ...): add `-e VLLM_ENABLE_CUDA_COMPATIBILITY=1` to use the CUDA forward-compatibility libraries in the image.
-- Consumer GPUs (RTX 30xx / 40xx) do not support forward compatibility and need driver 580 or newer.
+- Driver 535 / 550 / 565 / 570 / 575 (`nvidia-smi` reports CUDA 12.x) on datacenter or professional GPUs: add `-e VLLM_ENABLE_CUDA_COMPATIBILITY=1`.
+- Consumer GPUs (RTX 30xx / 40xx): driver 580 or newer only.
 
 ### Docker Compose Sample
 
@@ -108,7 +108,7 @@ curl http://localhost:8000/v1/models
     - Pin NCCL with `NCCL_ALGO=Ring NCCL_PROTO=Simple` (and prefer `--disable-custom-all-reduce`). Graph replay must re-issue the exact captured collective; NCCL's size-adaptive algorithm switching is what made FULL capture "crash on Ampere" — Ampere itself is fine.
     - Bound `cudagraph_capture_sizes` as shown. FULL graphs keep private memory pools; capturing every batch size up to `--max-num-seqs` can cost >800 MB per GPU and OOM warmup at high `--gpu-memory-utilization`.
 - Adjust your TP (--tensor-parallel-size), PP (--pipeline-parallel-size) and EP (--enable-expert-parallel) accordingly.
-- For PP inside a single container: if decode slows sharply at long context while the GPUs sit idle, check the Gloo control plane ([#111](https://github.com/wtdcode/vllm-backport/issues/111)). Setting `GLOO_SOCKET_IFNAME=lo` in the `vllm` service's environment keeps the rank-to-rank control messages on loopback. Not every host needs it (no difference measured on our 4x A100 box with default bridge networking). For PP across hosts use an interface reachable from every host instead of `lo`.
+- For PP inside a single container: if decode slows sharply at long context while the GPUs sit idle, check the Gloo control plane ([#111](https://github.com/wtdcode/vllm-backport/issues/111)). and set `GLOO_SOCKET_IFNAME=lo` (for PP across hosts, an interface every host can reach).
 
 ### Model Specific setups
 
@@ -168,7 +168,7 @@ vllm serve /path/to/your/qwen3.8 \
 ```
 
 - `VLLM_PLE_CPU_OFFLOAD=1` keeps the 51B n-gram embedding (fp8, ~51 GiB) in pinned host RAM via a separate `PleOffloadWorker` process. Without it the TP-sharded embedding adds ~12.8 GiB per GPU and KV memory goes negative on 48 GB cards.
-- `PYTORCH_CUDA_ALLOC_CONF=pinned_max_round_threshold_mb:4096` stops PyTorch from rounding the pinned host allocation of the offloaded n-gram table up to the next power of two per TP rank. On 4x A100 (TP4) it lowers pinned host memory from 129.6 GiB to 98.0 GiB with the AWQ checkpoint (BF16 table); the FP8 checkpoint pins 64.4 GiB without it.
+- `PYTORCH_CUDA_ALLOC_CONF=pinned_max_round_threshold_mb:4096` stops PyTorch from rounding the pinned host allocation of the offloaded n-gram table up to the next power of two per TP rank.
 - `--enable-expert-parallel` is required, not optional: with plain TP the 640-wide expert intermediate becomes 160 per rank, which is not a multiple of the 128x128 fp8 block, and vLLM then forces the Triton fp8 MoE kernel (no fp8 tensor cores on sm86). With EP the experts stay whole and the Marlin W8A16 backend is used.
 - LMCache: the unified KV block size is 800, so `--chunk-size` must be a multiple of 800 (use `--chunk-size 800 --separate-object-groups`), and add `--prefix-cache-retention-interval 800 --max-num-batched-tokens 800` to `vllm serve` (same MTP + align-mode rule as GLM-5.3-Flash).
 - AWQ W4A16 ([`wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16`](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16), compressed-tensors `pack-quantized`, routed experts INT4 g128, everything else BF16): MTP speculative decoding works (the BF16 MTP draft is kept unquantized automatically). Verified on 4x A100-80GB: `VLLM_PLE_CPU_OFFLOAD=1 vllm serve wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16 --tensor-parallel-size 4 --enable-expert-parallel --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}' --speculative-config '{"method":"mtp","num_speculative_tokens":3}'`. This achieves up to 936 tps.
@@ -233,7 +233,7 @@ vllm serve XiaomiMiMo/MiMo-V2.6-Flash-RL \
   --enable-auto-tool-choice --tool-call-parser mimo --reasoning-parser mimo
 ```
 
-- `--kv-cache-dtype fp8` doubles the KV pool; single-stream decode is 15-25% slower below sm89.
+- `--kv-cache-dtype fp8` doubles the KV pool.
 
 #### MiniMax-M3.1-Flash (v0.14.0+)
 
@@ -269,7 +269,7 @@ vllm serve tencent/Hy4-flash-FP8 \
   --enable-auto-tool-choice --tool-call-parser hy_v4 --reasoning-parser hy_v4
 ```
 
-- `--enable-expert-parallel` is required. With plain TP the expert shards are not 128-aligned and startup fails; `--moe-backend marlin` also works but costs about 6 GiB more per GPU.
-- The Engram tables stay in host memory (about 127 GiB).
-- DFly cannot be combined with a KV connector, so with LMCache drop `--speculative-config`.
+- `--enable-expert-parallel` is required.
+- Needs about 127 GiB of host memory for the Engram tables.
+- With LMCache drop `--speculative-config` (DFly does not work with a KV connector).
 - Thinking is set per request with `chat_template_kwargs: {"reasoning_effort": "high" | "no_think"}`.
