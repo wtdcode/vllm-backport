@@ -172,7 +172,7 @@ vllm serve /path/to/your/qwen3.8 \
 - `--enable-expert-parallel` is required, not optional: with plain TP the 640-wide expert intermediate becomes 160 per rank, which is not a multiple of the 128x128 fp8 block, and vLLM then forces the Triton fp8 MoE kernel (no fp8 tensor cores on sm86). With EP the experts stay whole and the Marlin W8A16 backend is used.
 - LMCache: the unified KV block size is 800, so `--chunk-size` must be a multiple of 800 (use `--chunk-size 800 --separate-object-groups`), and add `--prefix-cache-retention-interval 800 --max-num-batched-tokens 800` to `vllm serve` (same MTP + align-mode rule as GLM-5.3-Flash).
 - AWQ W4A16 ([`wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16`](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16), compressed-tensors `pack-quantized`, routed experts INT4 g128, everything else BF16): MTP speculative decoding works (the BF16 MTP draft is kept unquantized automatically). Verified on 4x A100-80GB: `VLLM_PLE_CPU_OFFLOAD=1 vllm serve wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16 --tensor-parallel-size 4 --enable-expert-parallel --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}' --speculative-config '{"method":"mtp","num_speculative_tokens":3}'`. This achieves up to 936 tps.
-- DFlash / DFlash2 drafts (v0.14.3+): replace the MTP line with `--speculative-config '{"method":"dflash","model":"incoai/Qwen3.8-Flash-Next-DFlash2","num_speculative_tokens":7}' --block-size 864` and drop `--prefix-match-unit`. `--block-size 864` is needed for more than 4 draft tokens. On 4x A100 (TP4) against MTP-3, single stream: 354 vs 182 tok/s on predictable text, 217 vs 154 on code, no gain on prose.
+- DFlash / DFlash2 drafts (v0.14.3+): replace the MTP line with `--speculative-config '{"method":"dflash","model":"incoai/Qwen3.8-Flash-Next-DFlash2","num_speculative_tokens":7}' --block-size 864` and drop `--prefix-match-unit`. `--block-size 864` is needed for more than 4 draft tokens.
 - `--prefix-match-unit=16` is effectively mandatory. Prefix cache reuses whole blocks only, and this flag sets the block size; the remainder is never reused. It defaults to the mamba block size (800 here), and MTP drops one more block, so nothing under 1600 tokens can ever be reused and the hit rate reads a flat 0.0% no matter how often a prompt repeats. Setting it to 16 drops that floor to 32 tokens. The value must divide 800, so use 16 (or 25/40/50/80/100) -- 64 is rejected at startup. `--enable-mamba-fine-grained-prefix-cache` is optional on top; it only improves the worst-case hit.
 
 #### DeepSeek V4 Flash (Preview, 0731, Vision-Exp)
@@ -233,8 +233,7 @@ vllm serve XiaomiMiMo/MiMo-V2.6-Flash-RL \
   --enable-auto-tool-choice --tool-call-parser mimo --reasoning-parser mimo
 ```
 
-- Verified on 8x RTX A6000 (TP8) and 4x A100 (TP4). DFlash with 7 draft tokens accepts about 5.5 tokens per step.
-- `--kv-cache-dtype fp8` (v0.14.1+) doubles the KV pool. Batch throughput is unchanged, single-stream decode is 15-25% slower below sm89.
+- `--kv-cache-dtype fp8` doubles the KV pool; single-stream decode is 15-25% slower below sm89.
 
 #### MiniMax-M3.1-Flash (v0.14.0+)
 
@@ -251,9 +250,6 @@ vllm serve MiniMaxAI/MiniMax-M3.1-Flash \
   --enable-auto-tool-choice --tool-call-parser minimax_m3 --reasoning-parser minimax_m3
 ```
 
-- The official checkpoint (MXFP8 dense layers, NVFP4 experts) is the only one; there is no separate FP8 weight release.
-- Verified text-only on 8x RTX A6000 (TP8). Multimodal input is not verified yet.
-- The fp8 KV and indexer caches need v0.14.1+. On v0.14.0 use `--kv-cache-dtype bfloat16 --attention-config '{"indexer_kv_dtype": "bf16"}'` and `"kv_cache_dtype":"bfloat16"` for the draft, which halves the KV pool.
 - Use `num_speculative_tokens` 3 when aggregate throughput matters more than single-stream speed.
 
 #### Hy4-Flash (v0.14.1+)
@@ -273,9 +269,7 @@ vllm serve tencent/Hy4-flash-FP8 \
   --enable-auto-tool-choice --tool-call-parser hy_v4 --reasoning-parser hy_v4
 ```
 
-- Verified on A100 (sm80) with TP8 and TP4. sm86/sm89 are not verified yet.
 - `--enable-expert-parallel` is required. With plain TP the expert shards are not 128-aligned and startup fails; `--moe-backend marlin` also works but costs about 6 GiB more per GPU.
 - The Engram tables stay in host memory (about 127 GiB).
-- `fp8_ds_mla` holds 1.76x the tokens of the default BF16 cache at the same speed.
 - DFly cannot be combined with a KV connector, so with LMCache drop `--speculative-config`.
 - Thinking is set per request with `chat_template_kwargs: {"reasoning_effort": "high" | "no_think"}`.
