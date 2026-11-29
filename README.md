@@ -27,7 +27,7 @@ Prebuilt images are published to Docker Hub on every push:
 | `lazymio/vllm-backport:latest` | latest `master` build |
 | `lazymio/vllm-backport:v0.14.3` | pinned release build |
 
-One image covers sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx) and sm89 (RTX 4090, L20, L40S, RTX 5880 Ada). The entrypoint is `vllm serve`; `lmcache` is in the same image.
+One image covers sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx) and sm89 (RTX 4090, L20, L40S, RTX 5880 Ada). The `-sm80` / `-sm86` / `-sm89` tags are still published for every release and all point to this same image. The entrypoint is `vllm serve`; `lmcache` is in the same image.
 
 See [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) for available tags.
 
