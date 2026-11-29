@@ -22,14 +22,16 @@ A paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork i
 
 Prebuilt images are published to Docker Hub on every push:
 
-| Image | Content |
+| Image | Target GPUs |
 | --- | --- |
-| `lazymio/vllm-backport:latest` | latest `master` build |
-| `lazymio/vllm-backport:v0.14.3` | pinned release build |
+| `lazymio/vllm-backport:latest-sm86` (also `:latest`) | Ampere sm86 (A6000, RTX 30xx) |
+| `lazymio/vllm-backport:latest-sm80` | Ampere sm80 (A100) |
+| `lazymio/vllm-backport:latest-sm89` | Ada sm89 (RTX 4090, L40S) |
+| `lazymio/vllm-backport:v0.14.3-sm86` / `-sm80` / `-sm89` | pinned release builds |
 
-One image covers sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx) and sm89 (RTX 4090, L20, L40S, RTX 5880 Ada). The `-sm80` / `-sm86` / `-sm89` tags are still published for every release and all point to this same image. The entrypoint is `vllm serve`; `lmcache` is in the same image.
+The `-sm80` / `-sm86` / `-sm89` tags are published for every release and all point to the same image, which contains the kernels for all three architectures (no FA3/Hopper kernels). The entrypoint is `vllm serve` and `lmcache` is also available within the same image!
 
-See [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) for available tags.
+`:latest*` tags track the main branch; each release also ships versioned tags like `:v0.14.3-sm86` if you want to pin. Check [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) or [Github](https://github.com/wtdcode/vllm-backport/tags) for available latest tags.
 
 Host driver requirements (the image is CUDA 13.0):
 
