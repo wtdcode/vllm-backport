@@ -16,7 +16,7 @@ Status:
 | `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8` | Fully Supported (v0.14.0+) |
 | `Hy4-Flash` | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
 
-Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docke images.**
+A paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork is built into the docker images.
 
 ## Docker Usage
 
@@ -25,11 +25,11 @@ Prebuilt images are published to Docker Hub on every push:
 | Image | Content |
 | --- | --- |
 | `lazymio/vllm-backport:latest` | latest `master` build |
-| `lazymio/vllm-backport:v0.14.1` | pinned release build |
+| `lazymio/vllm-backport:v0.14.3` | pinned release build |
 
-One image carries the kernels for sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx) and sm89 (RTX 4090, L20, L40S, RTX 5880 Ada). The older `-sm80` / `-sm86` / `-sm89` tag suffixes are still published and point to the same image. There are no FA3/Hopper kernels. The entrypoint is `vllm serve` and `lmcache` is also available within the same image!
+One image covers sm80 (A100, A800), sm86 (A6000, A40, RTX 30xx) and sm89 (RTX 4090, L20, L40S, RTX 5880 Ada). The entrypoint is `vllm serve`; `lmcache` is in the same image.
 
-`:latest` tracks the main branch; each release also ships a versioned tag if you want to pin. Check [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) or [Github](https://github.com/wtdcode/vllm-backport/tags) for available tags.
+See [Dockerhub](https://hub.docker.com/r/lazymio/vllm-backport/tags) for available tags.
 
 Host driver requirements (the image is CUDA 13.0):
 
@@ -104,11 +104,11 @@ curl http://localhost:8000/v1/models
 
 ### General Tips
 
-- `FULL_AND_PIECEWISE` captures the whole decode step — attention, MoE dispatch, NCCL all-reduce and the DSpark draft loop — into one CUDA graph. This improves decode but prefill is unchanged (compute-bound). Two prerequisites:
-    - Pin NCCL with `NCCL_ALGO=Ring NCCL_PROTO=Simple` (and prefer `--disable-custom-all-reduce`). Graph replay must re-issue the exact captured collective; NCCL's size-adaptive algorithm switching is what made FULL capture "crash on Ampere" — Ampere itself is fine.
-    - Bound `cudagraph_capture_sizes` as shown. FULL graphs keep private memory pools; capturing every batch size up to `--max-num-seqs` can cost >800 MB per GPU and OOM warmup at high `--gpu-memory-utilization`.
+- With `FULL_AND_PIECEWISE` CUDA graphs:
+    - Set `NCCL_ALGO=Ring NCCL_PROTO=Simple` and `--disable-custom-all-reduce`.
+    - Bound `cudagraph_capture_sizes` as shown in the recipes.
 - Adjust your TP (--tensor-parallel-size), PP (--pipeline-parallel-size) and EP (--enable-expert-parallel) accordingly.
-- For PP inside a single container: if decode slows sharply at long context while the GPUs sit idle, check the Gloo control plane ([#111](https://github.com/wtdcode/vllm-backport/issues/111)). and set `GLOO_SOCKET_IFNAME=lo` (for PP across hosts, an interface every host can reach).
+- PP inside a single container: set `GLOO_SOCKET_IFNAME=lo` (across hosts, an interface every host can reach).
 
 ### Model Specific setups
 
@@ -135,9 +135,10 @@ vllm serve wtdcode/GLM-5.3-Flash-AWQ-W4A16 \
   --reasoning-parser glm45
 ```
 
-- Verified with MTP-3 on 4x A100-80GB (sm80). On 8x RTX A6000 (sm86) use `--tensor-parallel-size 8` and drop `--gpu-memory-utilization` to 0.85 — with the MTP draft loaded, 0.9+ OOMs during cudagraph warmup on 48 GB cards.
-- Serving directly from the Hugging Face repository ID works; no manual snapshot-path resolution is needed.
-- LMCache: the unified KV block size is 1152, so `--chunk-size` must be a multiple of 1152 (use `--chunk-size 1152 --separate-object-groups`), and add `--prefix-cache-retention-interval 1152 --max-num-batched-tokens 1152` to `vllm serve` (the LMCache fork requires a recurrent-state checkpoint at every chunk boundary and rejects MTP + align mode with a larger batch budget).
+- On 48 GB cards use `--tensor-parallel-size 8` and `--gpu-memory-utilization 0.85`.
+- Add `--language-model-only` for text-only serving, or set `VLLM_USE_RUST_FRONTEND=1` for image/video input.
+- `--kv-cache-dtype fp8` is supported.
+- LMCache: `--chunk-size 1152 --separate-object-groups` on the server and `--prefix-cache-retention-interval 1152` on `vllm serve` (2304 for both with fp8 KV).
 
 #### Qwen3.8-Flash-Next (v0.9.0+)
 
@@ -163,17 +164,16 @@ vllm serve /path/to/your/qwen3.8 \
   --reasoning-parser=qwen3 \
   --enable-prompt-tokens-details \
   --enable-prefix-caching \
-  --mamba-cache-mode=align \
   --prefix-match-unit=16
 ```
 
-- `VLLM_PLE_CPU_OFFLOAD=1` keeps the 51B n-gram embedding (fp8, ~51 GiB) in pinned host RAM via a separate `PleOffloadWorker` process. Without it the TP-sharded embedding adds ~12.8 GiB per GPU and KV memory goes negative on 48 GB cards.
-- `PYTORCH_CUDA_ALLOC_CONF=pinned_max_round_threshold_mb:4096` stops PyTorch from rounding the pinned host allocation of the offloaded n-gram table up to the next power of two per TP rank.
-- `--enable-expert-parallel` is required, not optional: with plain TP the 640-wide expert intermediate becomes 160 per rank, which is not a multiple of the 128x128 fp8 block, and vLLM then forces the Triton fp8 MoE kernel (no fp8 tensor cores on sm86). With EP the experts stay whole and the Marlin W8A16 backend is used.
-- LMCache: the unified KV block size is 800, so `--chunk-size` must be a multiple of 800 (use `--chunk-size 800 --separate-object-groups`), and add `--prefix-cache-retention-interval 800 --max-num-batched-tokens 800` to `vllm serve` (same MTP + align-mode rule as GLM-5.3-Flash).
-- AWQ W4A16 ([`wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16`](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16), compressed-tensors `pack-quantized`, routed experts INT4 g128, everything else BF16): MTP speculative decoding works (the BF16 MTP draft is kept unquantized automatically). Verified on 4x A100-80GB: `VLLM_PLE_CPU_OFFLOAD=1 vllm serve wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16 --tensor-parallel-size 4 --enable-expert-parallel --compilation-config '{"mode":0,"cudagraph_mode":"FULL_DECODE_ONLY"}' --speculative-config '{"method":"mtp","num_speculative_tokens":3}'`. This achieves up to 936 tps.
-- DFlash / DFlash2 drafts (v0.14.3+): replace the MTP line with `--speculative-config '{"method":"dflash","model":"incoai/Qwen3.8-Flash-Next-DFlash2","num_speculative_tokens":7}' --block-size 864` and drop `--prefix-match-unit`. `--block-size 864` is needed for more than 4 draft tokens.
-- `--prefix-match-unit=16` is effectively mandatory. Prefix cache reuses whole blocks only, and this flag sets the block size; the remainder is never reused. It defaults to the mamba block size (800 here), and MTP drops one more block, so nothing under 1600 tokens can ever be reused and the hit rate reads a flat 0.0% no matter how often a prompt repeats. Setting it to 16 drops that floor to 32 tokens. The value must divide 800, so use 16 (or 25/40/50/80/100) -- 64 is rejected at startup. `--enable-mamba-fine-grained-prefix-cache` is optional on top; it only improves the worst-case hit.
+- Needs about 51 GiB of host memory for the n-gram embedding table.
+- `--enable-expert-parallel` is required.
+- `--kv-cache-dtype fp8` is supported.
+- LMCache: `--chunk-size 832 --separate-object-groups` on the server and `--prefix-cache-retention-interval 832` on `vllm serve` (1600 for both with fp8 KV).
+- AWQ W4A16: serve [`wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16`](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16) with the same flags.
+- DFlash / DFlash2 (v0.14.3+): replace the MTP line with `--speculative-config '{"method":"dflash","model":"incoai/Qwen3.8-Flash-Next-DFlash2","num_speculative_tokens":7}' --block-size 864` and drop `--prefix-match-unit`.
+- Keep `--prefix-match-unit=16`; without it prompts under 1664 tokens never hit the prefix cache.
 
 #### DeepSeek V4 Flash (Preview, 0731, Vision-Exp)
 
@@ -192,10 +192,9 @@ vllm serve /path/to/your/deepseek \
   --served-model-name deepseek-v4-flash
 ```
 
-- Keep `num_speculative_tokens` at 5 on Ampere. Values below 5 (the checkpoint's `dspark_block_size`) are rejected, and 7 needs ~200 KB of shared memory vs the 163 KB Ampere limit (`triton OutOfResources` error). 6 does start, but draft positions past the native block are almost never accepted (3–13% in our measurements), so it only wastes draft compute — output quality and speed are the same as 5.
-- Requests that set neither `thinking` nor `reasoning_effort` now get thinking mode with high effort, matching the official 0731 API mapping (`reasoning_effort: "none"` restores plain chat mode). Agentic/tool-calling clients should pass a `reasoning_effort` explicitly from the first turn of a session — sessions that run without the effort prefix gradually stop thinking and can enter self-reinforcing reasoning loops.
-- `--hf-overrides '{"head_dtype": "float32"}'` once helped reduce garbage outputs by improving precisions but might be not compulsory.
-- LMCache: the KV block size is 256 (DeepSeek-V4-Flash and Vision-Exp), so `--chunk-size 1024` works for all three; add `--prefix-cache-retention-interval 1024` to `vllm serve` (the LMCache fork requires a state checkpoint at every chunk boundary for the sliding-window groups).
+- Keep `num_speculative_tokens` at 5.
+- Thinking is on (high effort) by default; pass `reasoning_effort: "none"` for plain chat. Agentic clients should pass `reasoning_effort` explicitly from the first turn.
+- LMCache: `--chunk-size 1024` on the server and `--prefix-cache-retention-interval 1024` on `vllm serve`.
 
 #### DeepSeek V4.1 Flash
 
@@ -207,7 +206,6 @@ vllm serve /path/to/DeepSeek-V4.1-Flash \
   --tensor-parallel-size 8 \
   --max-num-batched-tokens 16384 \
   --gpu-memory-utilization 0.90 \
-  --kv-cache-dtype fp8_ds_mla \
   --engram-config '{"cpu_offload": true}' \
   --enable-prefix-caching \
   --compilation-config '{"cudagraph_mode":"FULL_AND_PIECEWISE","cudagraph_capture_sizes":[6,12,24,48,96,192,384],"max_cudagraph_capture_size":384}' \
@@ -217,7 +215,7 @@ vllm serve /path/to/DeepSeek-V4.1-Flash \
 ```
 
 - Expert parallel also works.
-- LMCache: Note that the KV block size is 128.
+- LMCache: `--chunk-size 1024` on the server.
 
 #### MiMo-V2.6-Flash (v0.14.0+)
 
