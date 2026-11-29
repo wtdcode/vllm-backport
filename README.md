@@ -195,6 +195,7 @@ vllm serve /path/to/your/deepseek \
 ```
 
 - Keep `num_speculative_tokens` at 5.
+- For mixed long and short requests add `--max-num-batched-tokens 4096 --long-prefill-token-threshold 1024`.
 - Thinking is on (high effort) by default; pass `reasoning_effort: "none"` for plain chat. Agentic clients should pass `reasoning_effort` explicitly from the first turn.
 - LMCache: `--chunk-size 1024` on the server and `--prefix-cache-retention-interval 1024` on `vllm serve`.
 
