@@ -16,7 +16,7 @@ Status:
 | `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8` | Fully Supported (v0.14.0+) |
 | `Hy4-Flash` | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
 
-A paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork is built into the docker images.
+Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
 ## Docker Usage
 
