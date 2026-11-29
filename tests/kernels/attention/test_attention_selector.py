@@ -12,6 +12,7 @@ from vllm.config import (
     AttentionConfig,
     CacheConfig,
     ParallelConfig,
+    SpeculativeConfig,
     VllmConfig,
     set_current_vllm_config,
 )
@@ -575,6 +576,54 @@ def test_non_causal_autoselect_backend():
             kv_cache_dtype=None,
         )
         assert backend.supports_non_causal()
+
+
+@pytest.mark.skipif(CudaPlatform is None, reason="CUDA-only selection")
+@pytest.mark.parametrize(
+    "capability,spec_decode,backend,use_non_causal,has_flashinfer,expected",
+    [
+        ((8, 0), True, None, False, True, "FLASHINFER"),
+        ((8, 6), True, None, False, True, "FLASHINFER"),
+        ((8, 9), True, None, False, True, "FLASHINFER"),
+        ((8, 0), False, None, False, True, "FLASH_ATTN"),
+        ((9, 0), True, None, False, True, "FLASH_ATTN"),
+        # An explicit --attention-backend stays authoritative.
+        ((8, 0), True, "FLASH_ATTN", False, True, "FLASH_ATTN"),
+        ((8, 0), True, "TRITON_ATTN", False, True, "TRITON_ATTN"),
+        # Non-causal (DFlash) drafts and installs that cannot build or load
+        # FlashInfer kernels keep the upstream order.
+        ((8, 0), True, None, True, True, "FLASH_ATTN"),
+        ((8, 0), True, None, False, False, "FLASH_ATTN"),
+    ],
+)
+def test_sm8x_spec_decode_prefers_flashinfer(
+    capability, spec_decode, backend, use_non_causal, has_flashinfer, expected
+):
+    """FA2 walks the whole context for multi-token verification queries, so
+    spec decode on SM8x auto-selects FlashInfer for standard attention."""
+    vllm_config = VllmConfig(
+        attention_config=AttentionConfig(backend=backend, use_non_causal=use_non_causal)
+    )
+    if spec_decode:
+        vllm_config.speculative_config = SpeculativeConfig(
+            method="ngram", num_speculative_tokens=3
+        )
+    with (
+        set_current_vllm_config(vllm_config),
+        patch("vllm.platforms.current_platform", CudaPlatform()),
+        patch.object(
+            CudaPlatform,
+            "get_device_capability",
+            return_value=DeviceCapability(*capability),
+        ),
+        patch(
+            "vllm.v1.attention.backends.fa_utils.is_fa_version_supported",
+            return_value=True,
+        ),
+        patch("vllm.utils.flashinfer.has_flashinfer", return_value=has_flashinfer),
+    ):
+        selected = get_attn_backend(128, torch.bfloat16, None)
+    assert selected.get_name() == expected
 
 
 @pytest.mark.parametrize(

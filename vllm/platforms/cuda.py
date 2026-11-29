@@ -87,6 +87,7 @@ def _get_backend_priorities(
     use_non_causal: bool = False,
     head_size: int | None = None,
     use_mm_prefix: bool = False,
+    prefer_flashinfer_spec_decode: bool = False,
 ) -> list[AttentionBackendEnum]:
     """Get backend priorities with lazy import to avoid circular dependency."""
     from vllm.v1.kv_cache_interface import is_quantized_kv_cache
@@ -169,6 +170,20 @@ def _get_backend_priorities(
                 AttentionBackendEnum.FLEX_ATTENTION,
                 AttentionBackendEnum.TURBOQUANT,
             ]
+        # FA2 cannot split the KV sequence for multi-token verification queries,
+        # so its spec decode speed drops with context length on SM8x.
+        elif (
+            device_capability.major == 8
+            and prefer_flashinfer_spec_decode
+            and not use_non_causal
+        ):
+            return [
+                AttentionBackendEnum.FLASHINFER,
+                AttentionBackendEnum.FLASH_ATTN,
+                AttentionBackendEnum.TRITON_ATTN,
+                AttentionBackendEnum.FLEX_ATTENTION,
+                AttentionBackendEnum.TURBOQUANT,
+            ]
         else:
             return [
                 *(
@@ -182,6 +197,18 @@ def _get_backend_priorities(
                 AttentionBackendEnum.FLEX_ATTENTION,
                 AttentionBackendEnum.TURBOQUANT,
             ]
+
+
+def _prefer_flashinfer_spec_decode() -> bool:
+    from vllm.config import get_current_vllm_config_or_none
+    from vllm.utils.flashinfer import has_flashinfer
+
+    vllm_config = get_current_vllm_config_or_none()
+    return (
+        vllm_config is not None
+        and vllm_config.speculative_config is not None
+        and has_flashinfer()
+    )
 
 
 def _backend_cls_path(backend_cls: type[AttentionBackend]) -> str:
@@ -441,6 +468,7 @@ class CudaPlatformBase(Platform):
             use_non_causal=attn_selector_config.use_non_causal,
             head_size=attn_selector_config.head_size,
             use_mm_prefix=attn_selector_config.use_mm_prefix,
+            prefer_flashinfer_spec_decode=_prefer_flashinfer_spec_decode(),
         )
         for priority, backend in enumerate(backend_priorities):
             try:
