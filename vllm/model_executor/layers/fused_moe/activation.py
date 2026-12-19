@@ -317,6 +317,18 @@ def silu_and_mul_with_clamp(
         torch.ops._C.silu_and_mul_with_clamp(output, input, clamp_limit, 1.0, 0.0)
 
 
+def _use_sm8x_clamped_relu2(output: torch.Tensor, input: torch.Tensor) -> bool:
+    """SM8x serves CLAMPED_RELU2_NO_MUL with unfused experts (Marlin)."""
+    return (
+        input.is_cuda
+        and input.dtype == torch.bfloat16
+        and input.is_contiguous()
+        and output.is_contiguous()
+        and current_platform.is_cuda()
+        and not current_platform.has_device_capability(90)
+    )
+
+
 def apply_moe_activation(
     activation: MoEActivation,
     output: torch.Tensor,
@@ -415,6 +427,13 @@ def apply_moe_activation(
             "CLAMPED_RELU2_NO_MUL requires activation_clamped_relu2_limit "
             "from FusedMoEConfig"
         )
+        if _use_sm8x_clamped_relu2(output, input):
+            from vllm.models.mistral.mistral_large5.ampere.moe_activation import (
+                clamped_relu2_no_mul,
+            )
+
+            clamped_relu2_no_mul(output, input, limit)
+            return output
         # The clamp is rounded to the input dtype before squaring.
         clamped = (limit * torch.tanh(input.float() / limit)).to(input.dtype)
         output.copy_(F.relu(clamped).square())

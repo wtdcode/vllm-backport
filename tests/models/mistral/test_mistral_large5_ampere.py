@@ -232,3 +232,30 @@ def test_indexer_k_norm_cache_write_matches_torch_reference(monkeypatch):
     mismatch = (written != expected.float()).float().mean().item()
     assert mismatch < 0.02, f"{mismatch:.4f} of the bytes differ"
     torch.testing.assert_close(written, expected.float(), atol=448 * 2**-3, rtol=0.13)
+
+
+def test_moe_clamped_relu2_kernel_is_bit_exact_for_every_bf16_value():
+    """The one-pass MoE activation equals upstream's torch sequence on all
+    65,536 bf16 bit patterns (NaN payloads aside), at offset views too."""
+    import torch.nn.functional as F
+
+    from vllm.models.mistral.mistral_large5.ampere.moe_activation import (
+        clamped_relu2_no_mul,
+    )
+
+    bits = torch.arange(-32768, 32768, dtype=torch.int32, device="cuda")
+    x = bits.to(torch.int16).view(torch.bfloat16)
+    x = torch.cat([x, x.flip(0)[:1500]]).reshape(-1, 4)
+    for limit in (16.0, 3.0):
+        clamped = (limit * torch.tanh(x.float() / limit)).to(x.dtype)
+        ref = F.relu(clamped).square()
+        out = torch.full_like(x, 7.0)
+        clamped_relu2_no_mul(out, x, limit)
+        nan = ref.isnan()
+        assert torch.equal(out.isnan(), nan)
+        assert torch.equal(out.view(torch.int16)[~nan], ref.view(torch.int16)[~nan])
+    base = torch.randn(4099, 64, device="cuda", dtype=torch.bfloat16) * 8
+    view, out = base[3:], torch.empty(4096, 64, device="cuda", dtype=torch.bfloat16)
+    clamped_relu2_no_mul(out, view, 16.0)
+    ref = F.relu((16.0 * torch.tanh(view.float() / 16.0)).to(view.dtype)).square()
+    assert torch.equal(out.view(torch.int16), ref.view(torch.int16))
