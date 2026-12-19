@@ -83,6 +83,15 @@ def config(
     return decorator(cls)
 
 
+def is_runtime_default(value: Any) -> bool:
+    """Whether `value` is a config field left for the runtime to decide.
+
+    Upstream marks such fields with a `RuntimeDefault()` sentinel; on this base
+    they are still `None` until resolved.
+    """
+    return value is None
+
+
 def get_field(cls: ConfigType, name: str) -> Any:
     """Get the default factory field of a dataclass by name. Used for getting
     default factory fields in `EngineArgs`."""

@@ -794,10 +794,13 @@ steps:
   source_file_dependencies:
   - vllm/models/mistral/
   - tests/models/mistral/
+  - tests/models/test_initialization.py
+  - tests/models/registry.py
   commands:
   - >-
     pytest -v -s models/mistral
     --ignore=models/mistral/mistral_large4/amd_specialized_decode
+  - pytest -v -s models/test_initialization.py -k MistralLarge5
   mirror:
     amd:
       automatic_shard: true
