@@ -29,10 +29,18 @@ _KV_GROUP = 1
 MAX_HEADS = 8
 
 
-# The row bounds and head weights arrive as row-window views at any offset.
+# Row windows and workspace slices arrive at any offset: one compilation.
 @triton.jit(
     do_not_specialize=["M", "N"],
-    do_not_specialize_on_alignment=["ks_ptr", "ke_ptr", "weights_ptr", "q_ptr"],
+    do_not_specialize_on_alignment=[
+        "q_ptr",
+        "k_ptr",
+        "k_scale_ptr",
+        "weights_ptr",
+        "ks_ptr",
+        "ke_ptr",
+        "logits_ptr",
+    ],
 )
 def _few_heads_mqa_logits_kernel(
     q_ptr,
