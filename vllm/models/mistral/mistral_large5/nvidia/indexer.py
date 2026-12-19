@@ -3,6 +3,7 @@
 """DSA lightning indexer and self-addressed FP8 key cache for Mistral Large 5."""
 
 import math
+from functools import partial
 from typing import Any
 
 import torch
@@ -28,6 +29,7 @@ from vllm.models.kimi_k3.common.dsa_cache import (
     SelfAddressedMLASpec,
 )
 from vllm.models.mistral.common.layer_pattern import get_ml5_layer_specs
+from vllm.models.mistral.mistral_large5.ampere import is_sm8x
 from vllm.platforms import current_platform
 from vllm.triton_utils import tl, triton
 from vllm.utils.deep_gemm import is_deep_gemm_supported, mqa_logits_use_mx_scales
@@ -575,6 +577,12 @@ class MistralIndexerCache(nn.Module, AttentionLayerBase):
 
     def get_attn_backend(self) -> type[AttentionBackend]:
         if self.self_addressed:
+            if is_sm8x():
+                from vllm.models.mistral.mistral_large5.ampere.indexer import (
+                    RowShardIndexerBackend,
+                )
+
+                return RowShardIndexerBackend
             return KimiK3IndexerBackend
         return DeepseekV32IndexerBackend
 
@@ -653,7 +661,14 @@ class MistralLarge5Indexer(nn.Module):
         max_total_seq_len = _max_prefill_buffer_size(
             vllm_config, cache_head_dim, cache_dtype
         )
-        self.indexer_op = SparseAttnIndexer(
+        indexer_cls: Any = SparseAttnIndexer
+        if is_sm8x():
+            from vllm.models.mistral.mistral_large5.ampere.indexer import (
+                RowShardSparseAttnIndexer,
+            )
+
+            indexer_cls = partial(RowShardSparseAttnIndexer, num_heads=self.n_heads)
+        self.indexer_op = indexer_cls(
             self.k_cache,
             self.quant_block_size,
             "ue8m0",

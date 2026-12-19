@@ -4,6 +4,7 @@
 
 import functools
 import os
+from collections.abc import Callable
 
 import torch
 
@@ -515,6 +516,23 @@ def _select_prefill_kv_group(m: int, n: int, device_index: int = 0) -> int:
     return 1
 
 
+# A model's own prefill logits for the calls it wraps (returns None to
+# decline); unset, every caller takes the kernel above.
+prefill_logits_override: (
+    Callable[
+        [
+            torch.Tensor,
+            tuple[torch.Tensor, torch.Tensor],
+            torch.Tensor,
+            torch.Tensor,
+            torch.Tensor,
+        ],
+        torch.Tensor | None,
+    ]
+    | None
+) = None
+
+
 def fp8_mqa_logits_triton(
     q: torch.Tensor,
     kv: tuple[torch.Tensor, torch.Tensor],
@@ -538,6 +556,10 @@ def fp8_mqa_logits_triton(
         logits:       [M, N] float32
 
     """
+    if prefill_logits_override is not None:
+        logits = prefill_logits_override(q, kv, weights, cu_seqlen_ks, cu_seqlen_ke)
+        if logits is not None:
+            return logits
     return _fp8_mqa_logits_triton_impl(
         q,
         kv,
