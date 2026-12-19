@@ -15,7 +15,8 @@ import torch
 from vllm.platforms import current_platform
 
 pytestmark = pytest.mark.skipif(
-    not current_platform.is_cuda(), reason="Triton CUDA kernels"
+    not (current_platform.is_cuda() and torch.cuda.is_available()),
+    reason="Triton CUDA kernels",
 )
 
 DEVICE = "cuda"
