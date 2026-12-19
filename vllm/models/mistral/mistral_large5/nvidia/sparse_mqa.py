@@ -225,7 +225,8 @@ class MistralSparseMQABackend(AttentionBackend):
 
     @classmethod
     def supports_compute_capability(cls, capability: DeviceCapability) -> bool:
-        return capability.major in (9, 10)
+        # SM8x runs the Triton kernels, decoding FP8 rows through a table.
+        return capability.major in (8, 9, 10)
 
     @classmethod
     def is_sparse(cls) -> bool:

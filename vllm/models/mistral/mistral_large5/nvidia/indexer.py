@@ -41,6 +41,10 @@ from vllm.utils.torch_utils import (
 from vllm.v1.attention.backend import AttentionBackend
 from vllm.v1.attention.backends.mla.indexer import DeepseekV32IndexerBackend
 from vllm.v1.attention.ops.common import pack_ue8m0_x4
+from vllm.v1.attention.ops.fp8_sm80 import (
+    _encode_e4m3fn_u8,
+    native_fp8_cast_supported,
+)
 from vllm.v1.core.single_type_kv_cache_manager import FullAttentionManager
 from vllm.v1.kv_cache_interface import (
     KVCacheLayerConfig,
@@ -144,9 +148,12 @@ def _fused_indexer_q_quant_scale_kernel(
         q_scale, quant_scale = _ue8m0_scale_from_amax(
             tl.max(tl.abs(vals)), amax_floor, FP8_MAX
         )
-        quant = tl.clamp(vals * quant_scale, FP8_MIN, FP8_MAX).to(
-            q_fp8_ptr.dtype.element_ty
-        )
+        quant = tl.clamp(vals * quant_scale, FP8_MIN, FP8_MAX)
+        if q_fp8_ptr.dtype.element_ty == tl.uint8:
+            # Pre-SM89 CUDA has no e4m3 cast: encode the bytes in software.
+            quant = _encode_e4m3fn_u8(quant)
+        else:
+            quant = quant.to(q_fp8_ptr.dtype.element_ty)
         tl.store(out_base + offsets, quant, mask=mask)
         weight = tl.load(weights_ptr + token * weights_s0 + head).to(tl.float32)
         tl.store(
@@ -216,7 +223,7 @@ def _ml5_indexer_q_quant_scale(
         q.stride(1),
         weights,
         weights.stride(0),
-        q_fp8,
+        q_fp8 if native_fp8_cast_supported() else q_fp8.view(torch.uint8),
         q_fp8.stride(0),
         q_fp8.stride(1),
         weights_out,
@@ -277,8 +284,13 @@ def _fp8_quant_and_cache_write(
     scale, quant_scale = _ue8m0_scale_from_amax(
         tl.max(tl.abs(vals)), amax_floor, FP8_MAX
     )
-    fp8_dtype = tl.float8e4b8 if USE_FNUZ else tl.float8e4nv
-    k_fp8 = tl.clamp(vals * quant_scale, -FP8_MAX, FP8_MAX).to(fp8_dtype)
+    k_fp8 = tl.clamp(vals * quant_scale, -FP8_MAX, FP8_MAX)
+    if kv_cache_ptr.dtype.element_ty == tl.uint8:
+        # Pre-SM89 CUDA has no e4m3 cast: encode the bytes in software.
+        k_fp8 = _encode_e4m3fn_u8(k_fp8)
+    else:
+        fp8_dtype = tl.float8e4b8 if USE_FNUZ else tl.float8e4nv
+        k_fp8 = k_fp8.to(fp8_dtype)
 
     slot_idx = slot_idx.to(tl.int64)
     block_idx = slot_idx // cache_block_size
@@ -392,7 +404,7 @@ def _ml5_indexer_k_norm_cache_write(
     use_mx_scale = mqa_logits_use_mx_scales()
     cache_fp8_ptr = (
         indexer_k_cache.view(current_platform.fp8_dtype())
-        if indexer_k_cache.dtype == torch.uint8
+        if indexer_k_cache.dtype == torch.uint8 and native_fp8_cast_supported()
         else indexer_k_cache
     )
     cache_scale_view = indexer_k_cache.view(torch.uint8).view(

@@ -1,0 +1,233 @@
+# SPDX-License-Identifier: Apache-2.0
+# SPDX-FileCopyrightText: Copyright contributors to the vLLM project
+"""Mistral Large 5 FP8 KV / indexer kernels against torch references.
+
+Below SM89 the kernels have no e4m3 cast: they encode in software and decode
+through a table. The references here are plain torch, so the same tests also
+cover the native casts on newer devices.
+"""
+
+from types import SimpleNamespace
+
+import pytest
+import torch
+
+from vllm.platforms import current_platform
+
+pytestmark = pytest.mark.skipif(
+    not current_platform.is_cuda(), reason="Triton CUDA kernels"
+)
+
+DEVICE = "cuda"
+FP8 = torch.float8_e4m3fn
+
+
+def _pow2_scale(amax: torch.Tensor, floor: float = 0.0) -> torch.Tensor:
+    """Smallest power of two >= amax / 448, as the kernels compute it."""
+    scale = (amax.float().clamp_min(floor) / 448.0).contiguous()
+    bits = (scale.view(torch.int32) + 0x7FFFFF) & 0x7F800000
+    return bits.view(torch.float32)
+
+
+def _quantize_groups(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """`[rows, groups, 128]` -> e4m3 bytes and one power-of-two scale per group."""
+    scale = _pow2_scale(x.abs().amax(dim=-1))
+    inv = torch.where(scale == 0, 0.0, 1.0 / scale)
+    q = (x.float() * inv[..., None]).clamp(-448.0, 448.0).to(FP8)
+    return q.view(torch.uint8), scale
+
+
+def _fp8_rows(key: torch.Tensor, value: torch.Tensor) -> torch.Tensor:
+    """Torch reference of the 528-byte `fp8_ds_mla` rows."""
+    kv = torch.cat([key, value], dim=-1).view(-1, 4, 128)
+    q, scale = _quantize_groups(kv)
+    return torch.cat([q.reshape(-1, 512), scale.view(torch.uint8).view(-1, 16)], dim=-1)
+
+
+def _dequantize_rows(rows: torch.Tensor) -> torch.Tensor:
+    values = rows[:, :512].contiguous().view(FP8).float().view(-1, 4, 128)
+    scale = rows[:, 512:].contiguous().view(torch.float32)
+    return (values * scale[..., None]).view(-1, 512).to(torch.bfloat16)
+
+
+def _random_kv(num_rows: int) -> tuple[torch.Tensor, torch.Tensor]:
+    torch.manual_seed(0)
+    key = torch.randn(num_rows, 256, device=DEVICE, dtype=torch.bfloat16)
+    value = torch.randn(num_rows, 256, device=DEVICE, dtype=torch.bfloat16) * 3
+    # Rows with a zero group and a wide dynamic range.
+    key[1, :128] = 0
+    value[2] *= 1e-3
+    return key, value
+
+
+@pytest.mark.parametrize("block_size", [64, 128])
+def test_write_fp8_rows_matches_torch_reference(block_size: int):
+    from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_fp8_cache import (
+        FP8_ROW_BYTES,
+        write_fp8_rows,
+    )
+
+    num_tokens, num_blocks = 77, 5
+    key, value = _random_kv(num_tokens)
+    cache = torch.zeros(
+        num_blocks, block_size, FP8_ROW_BYTES, dtype=torch.uint8, device=DEVICE
+    )
+    slots = torch.randperm(num_blocks * block_size, device=DEVICE)[:num_tokens]
+    slots[3] = -1
+    write_fp8_rows(key, value, cache, slots)
+
+    expected = _fp8_rows(key, value)
+    written = cache.view(-1, FP8_ROW_BYTES)[slots.clamp_min(0)]
+    keep = slots >= 0
+    assert torch.equal(written[keep], expected[keep])
+    untouched = torch.ones(num_blocks * block_size, dtype=torch.bool, device=DEVICE)
+    untouched[slots[keep]] = False
+    assert not cache.view(-1, FP8_ROW_BYTES)[untouched].any()
+
+
+def test_fp8_gather_bf16_is_exact_dequantization():
+    from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_triton import (
+        triton_sparse_mqa_fp8_gather_bf16,
+    )
+
+    key, value = _random_kv(300)
+    rows = _fp8_rows(key, value)
+    picks = torch.randint(0, 300, (513,), device=DEVICE, dtype=torch.int32)
+    picks[5], picks[9] = -1, 300
+    out = triton_sparse_mqa_fp8_gather_bf16(rows.unsqueeze(1), picks)[:, 0]
+    valid = (picks >= 0) & (picks < 300)
+    expected = _dequantize_rows(rows)[picks.clamp(0, 299).long()]
+    expected[~valid] = 0
+    assert torch.equal(out, expected)
+
+
+@pytest.mark.parametrize("num_heads", [8, 16, 96])
+@pytest.mark.parametrize("num_queries,num_splits", [(1, None), (3, 1), (40, None)])
+def test_fp8_sparse_mqa_matches_torch_attention(
+    num_heads: int, num_queries: int, num_splits: int | None
+):
+    """The FP8 kernel, the BF16 kernel on the dequantized rows and a torch
+    softmax over the selected rows agree."""
+    from vllm.models.mistral.mistral_large5.nvidia.sparse_mqa_triton import (
+        triton_sparse_mqa_fp8_fwd,
+        triton_sparse_mqa_fwd,
+    )
+
+    num_rows, topk = 3000, 2048
+    key, value = _random_kv(num_rows)
+    rows = _fp8_rows(key, value)
+    kv_bf16 = _dequantize_rows(rows)
+    torch.manual_seed(1)
+    q = torch.randn(num_queries, num_heads, 256, device=DEVICE, dtype=torch.bfloat16)
+    indices = torch.stack(
+        [torch.randperm(num_rows, device=DEVICE)[:topk] for _ in range(num_queries)]
+    ).to(torch.int32)
+    lengths = torch.randint(
+        1, topk + 1, (num_queries,), device=DEVICE, dtype=torch.int32
+    )
+    lengths[0] = topk
+    indices[0, 7] = -1
+    scale = 256**-0.5
+
+    out_fp8, _, lse_fp8 = triton_sparse_mqa_fp8_fwd(
+        q,
+        rows.unsqueeze(1),
+        indices.unsqueeze(1),
+        scale,
+        None,
+        lengths,
+        None,
+        num_splits,
+    )
+    out_bf16, _, lse_bf16 = triton_sparse_mqa_fwd(
+        q,
+        kv_bf16.unsqueeze(1),
+        indices.unsqueeze(1),
+        scale,
+        None,
+        lengths,
+        None,
+        num_splits,
+    )
+
+    k_ref, v_ref = kv_bf16.float().split(256, dim=-1)
+    valid = (torch.arange(topk, device=DEVICE)[None] < lengths[:, None]) & (
+        indices >= 0
+    )
+    sel = indices.clamp_min(0).long()
+    scores = torch.einsum("qhd,qnd->qhn", q.float(), k_ref[sel]) * scale
+    scores = scores.masked_fill(~valid[:, None], float("-inf"))
+    expected = torch.einsum("qhn,qnd->qhd", scores.softmax(-1), v_ref[sel])
+    expected_lse = torch.logsumexp(scores, dim=-1)
+
+    for out, lse in ((out_fp8, lse_fp8), (out_bf16, lse_bf16)):
+        torch.testing.assert_close(out.float(), expected, atol=3e-2, rtol=3e-2)
+        torch.testing.assert_close(lse, expected_lse, atol=2e-2, rtol=2e-2)
+    torch.testing.assert_close(out_fp8.float(), out_bf16.float(), atol=2e-2, rtol=2e-2)
+
+
+def test_indexer_q_quant_matches_torch_reference():
+    from vllm.models.mistral.mistral_large5.nvidia.indexer import (
+        _ml5_indexer_q_quant_scale,
+    )
+
+    torch.manual_seed(2)
+    num_tokens, heads, padded = 33, 4, 8
+    q = torch.randn(num_tokens, heads, 128, device=DEVICE, dtype=torch.bfloat16)
+    q[4, 1] = 0
+    weights = torch.randn(num_tokens, heads, device=DEVICE, dtype=torch.bfloat16)
+    topk = torch.zeros(num_tokens + 2, 300, dtype=torch.int32, device=DEVICE)
+    q_fp8, w_out = _ml5_indexer_q_quant_scale(q, weights, padded, 0.25, 1e-10, topk)
+
+    scale = _pow2_scale(q.abs().amax(dim=-1), 1e-10)
+    expected_q = (q.float() / scale[..., None]).clamp(-448.0, 448.0).to(FP8)
+    assert q_fp8.dtype == FP8
+    assert torch.equal(
+        q_fp8[:, :heads].contiguous().view(torch.uint8), expected_q.view(torch.uint8)
+    )
+    assert not q_fp8[:, heads:].contiguous().view(torch.uint8).any()
+    torch.testing.assert_close(w_out[:, :heads], weights.float() * scale * 0.25)
+    assert not w_out[:, heads:].any()
+    assert (topk[:num_tokens] == -1).all() and not topk[num_tokens:].any()
+
+
+def test_indexer_k_norm_cache_write_matches_torch_reference(monkeypatch):
+    from vllm.models.mistral.mistral_large5.nvidia import indexer
+    from vllm.utils.deep_gemm import mqa_logits_use_mx_scales
+
+    if mqa_logits_use_mx_scales():
+        pytest.skip("the reference below covers the fp32-scale cache layout")
+    torch.manual_seed(3)
+    num_tokens, block_size, num_blocks = 50, 64, 3
+    k = torch.randn(num_tokens, 128, device=DEVICE, dtype=torch.bfloat16)
+    weight = torch.rand(128, device=DEVICE, dtype=torch.bfloat16) + 0.5
+    bias = torch.randn(128, device=DEVICE, dtype=torch.bfloat16) * 0.1
+    cache = torch.zeros(num_blocks, block_size, 132, dtype=torch.uint8, device=DEVICE)
+    slots = torch.randperm(num_blocks * block_size, device=DEVICE)[:num_tokens]
+    metadata = SimpleNamespace(slot_mapping=slots)
+    monkeypatch.setattr(
+        indexer,
+        "get_forward_context",
+        lambda: SimpleNamespace(attn_metadata={"k_cache": metadata}),
+    )
+    indexer._ml5_indexer_k_norm_cache_write(k, weight, bias, 1e-6, cache, "k_cache")
+
+    x = k.float()
+    mean = x.mean(-1, keepdim=True)
+    var = (x - mean).square().mean(-1, keepdim=True)
+    normed = ((x - mean) * torch.rsqrt(var + 1e-6) * weight.float() + bias.float()).to(
+        torch.bfloat16
+    )
+    scale = _pow2_scale(normed.abs().amax(dim=-1), 1e-10)
+    expected = (normed.float() / scale[:, None]).clamp(-448.0, 448.0).to(FP8)
+
+    block, offset = slots // block_size, slots % block_size
+    flat = cache.view(num_blocks, -1)
+    values = flat[:, : block_size * 128].reshape(num_blocks, block_size, 128)
+    scales = flat[:, block_size * 128 :].contiguous().view(torch.float32)
+    torch.testing.assert_close(scales[block, offset], scale)
+    written = values[block, offset].contiguous().view(FP8).float()
+    # LayerNorm in the kernel and in torch may differ by one bf16 ulp.
+    mismatch = (written != expected.float()).float().mean().item()
+    assert mismatch < 0.02, f"{mismatch:.4f} of the bytes differ"
+    torch.testing.assert_close(written, expected.float(), atol=448 * 2**-3, rtol=0.13)

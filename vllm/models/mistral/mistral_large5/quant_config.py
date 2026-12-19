@@ -37,7 +37,8 @@ class MistralLarge5QuantConfig(QuantizationConfig):
 
     @classmethod
     def get_min_capability(cls) -> int:
-        return 90
+        # Ampere runs the experts on Marlin and the MXFP8 linears weight-only.
+        return 80
 
     @staticmethod
     def get_config_filenames() -> list[str]:

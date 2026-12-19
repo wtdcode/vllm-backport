@@ -12,6 +12,7 @@ import math
 import torch
 
 from vllm.triton_utils import tl, triton
+from vllm.v1.attention.ops.fp8_sm80 import _encode_e4m3fn_u8
 
 FP8_ROW_BYTES = 528
 _HEAD_SIZE = 256
@@ -58,11 +59,9 @@ def _write_fp8_rows_kernel(
                 tl.float32, bitcast=True
             )
             quant_scale = tl.where(scale == 0.0, 0.0, 1.0 / scale)
-            quant = tl.clamp(x * quant_scale, -448.0, 448.0).to(tl.float8e4nv)
-            tl.store(
-                row + part * HEAD_SIZE + group * GROUP + cols,
-                quant.to(tl.uint8, bitcast=True),
-            )
+            # The native e4m3 cast where the device has one (SM89+).
+            quant = _encode_e4m3fn_u8(tl.clamp(x * quant_scale, -448.0, 448.0))
+            tl.store(row + part * HEAD_SIZE + group * GROUP + cols, quant)
             tl.store(scales + part * (HEAD_SIZE // GROUP) + group, scale)
 
 
