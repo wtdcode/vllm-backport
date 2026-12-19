@@ -327,12 +327,15 @@ def test_gdp_decode_kernel_matches_fla_recurrent(state_dtype, spec):
     mixed = rows[2:, 3 : 3 + width]
     g = -torch.rand(tokens, heads, device=DEVICE) * 0.3
     beta = torch.rand(tokens, heads, nh, device=DEVICE)
-    state0 = (torch.randn(slots, heads, v_dim, k_dim, device=DEVICE) * 0.2).to(
-        state_dtype
-    )
+    # As in the packed cache blocks: each slot's state inside a wider row.
+    row = heads * v_dim * k_dim
+    blocks = (torch.randn(slots, row + 96, device=DEVICE) * 0.2).to(state_dtype)
+    state0 = blocks[:, 32 : 32 + row].view(slots, heads, v_dim, k_dim)
+    assert not state0.is_contiguous()
 
     q, k, v = mixed.split([heads * k_dim, heads * nh * k_dim, heads * nh * v_dim], -1)
-    ref_state = state0.clone()
+    ref_blocks = blocks.clone()
+    ref_state = ref_blocks[:, 32 : 32 + row].view(slots, heads, v_dim, k_dim)
     ref = gated_delta_net_decode(
         q.reshape(tokens, heads, k_dim),
         k.reshape(tokens, heads, nh, k_dim),
@@ -344,7 +347,8 @@ def test_gdp_decode_kernel_matches_fla_recurrent(state_dtype, spec):
         qsl,
         accepted,
     )
-    state = state0.clone()
+    new_blocks = blocks.clone()
+    state = new_blocks[:, 32 : 32 + row].view(slots, heads, v_dim, k_dim)
     out = torch.zeros(tokens, heads, v_dim, device=DEVICE, dtype=torch.bfloat16)
     gdp_decode(
         mixed,
@@ -358,6 +362,9 @@ def test_gdp_decode_kernel_matches_fla_recurrent(state_dtype, spec):
         num_k_heads=heads,
         num_householder=nh,
     )
+    # Nothing outside the states is written.
+    assert torch.equal(new_blocks[:, :32], blocks[:, :32])
+    assert torch.equal(new_blocks[:, 32 + row :], blocks[:, 32 + row :])
     live = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
     live[qsl[1] : qsl[2]] = False
     assert (out[~live] == 0).all()

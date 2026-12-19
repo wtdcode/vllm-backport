@@ -151,7 +151,8 @@ def gdp_decode(
             q [H, K], k [H, NH, K] and v [HV, NH, V].
         g: [tokens, HV] float32 log decays.
         beta: [tokens, HV, NH] float32 update strengths.
-        ssm_state: [slots, HV, V, K] recurrent states, updated in place.
+        ssm_state: [slots, HV, V, K] recurrent states, updated in place; the
+            slots may be strided.
         state_indices: [sequences, window]: token `t` of a sequence stores its
             state in column `t`.
         query_start_loc: [sequences + 1] token offsets.
@@ -165,7 +166,13 @@ def gdp_decode(
     num_tokens, num_v_heads, head_v_dim = output.shape
     head_k_dim = ssm_state.shape[-1]
     assert ssm_state.shape[1:] == (num_v_heads, head_v_dim, head_k_dim)
-    assert ssm_state.is_contiguous() and output.is_contiguous()
+    # The states sit in packed cache blocks: slots are strided, a slot is dense.
+    assert ssm_state.stride()[1:] == (
+        head_v_dim * head_k_dim,
+        head_k_dim,
+        1,
+    )
+    assert output.is_contiguous()
     assert mixed_qkv.stride(1) == 1 and g.stride(1) == 1
     assert g.dtype == beta.dtype == torch.float32
     assert beta.shape == (num_tokens, num_v_heads, num_householder)
