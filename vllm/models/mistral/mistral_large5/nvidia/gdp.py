@@ -50,6 +50,13 @@ from vllm.model_executor.layers.mamba.ops.causal_conv1d import (
 )
 from vllm.model_executor.model_loader.weight_utils import sharded_weight_loader
 from vllm.model_executor.utils import set_weight_attrs
+from vllm.models.mistral.mistral_large5.ampere import is_sm8x
+from vllm.models.mistral.mistral_large5.ampere.gdp_decode import (
+    enabled as gdp_decode_sm8x_enabled,
+)
+from vllm.models.mistral.mistral_large5.ampere.gdp_decode import (
+    gdp_decode as gdp_decode_sm8x,
+)
 from vllm.models.mistral.mistral_large5.nvidia.gdp_decode_prep import (
     MAX_NUM_LOGITS,
     gdn_decode_prep,
@@ -672,6 +679,7 @@ class MistralGDPAttention(GatedDeltaNetAttention):
             for width in {1, 1 + self.num_spec}
             if self._cake_supports_windows(width)
         }
+        self.sm8x_decode_kernel = is_sm8x() and gdp_decode_sm8x_enabled()
         self.vllm_config = vllm_config
         self._checkpoint_alignment = gdp_prefill_checkpoint_alignment(
             vllm_config, self.prefills_in_cudnn
@@ -1314,6 +1322,20 @@ class MistralGDPAttention(GatedDeltaNetAttention):
             )
             return
         g, beta = self._gates(decay, beta_logits)
+        if self.sm8x_decode_kernel:
+            gdp_decode_sm8x(
+                mixed_qkv,
+                g,
+                beta,
+                ssm_state,
+                state_indices,
+                query_start_loc,
+                num_accepted_tokens,
+                output,
+                num_k_heads=self.local_k_heads,
+                num_householder=self.num_householder,
+            )
+            return
         output.copy_(
             gated_delta_net_decode(
                 q,

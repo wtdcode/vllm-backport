@@ -259,3 +259,129 @@ def test_moe_clamped_relu2_kernel_is_bit_exact_for_every_bf16_value():
     clamped_relu2_no_mul(out, view, 16.0)
     ref = F.relu((16.0 * torch.tanh(view.float() / 16.0)).to(view.dtype)).square()
     assert torch.equal(out.view(torch.int16), ref.view(torch.int16))
+
+
+def _gdp_reference(mixed, g, beta, state, indices, qsl, accepted, heads, nh):
+    """The Gated DeltaProduct recurrence in float64: outputs and the state
+    after each sequence's last token."""
+    k_dim, v_dim = state.shape[-1], state.shape[-2]
+    q, k, v = mixed.double().split(
+        [heads * k_dim, heads * nh * k_dim, heads * nh * v_dim], -1
+    )
+    q = q.reshape(-1, heads, k_dim)
+    k = k.reshape(-1, heads, nh, k_dim)
+    v = v.reshape(-1, heads, nh, v_dim)
+    norm = lambda x: x / torch.sqrt((x * x).sum(-1, keepdim=True) + 1e-6)  # noqa: E731
+    out = torch.zeros(q.shape[0], heads, v_dim, dtype=torch.float64, device=DEVICE)
+    final = {}
+    for n in range(indices.shape[0]):
+        start = 0 if accepted is None else int(accepted[n]) - 1
+        if int(indices[n, start]) <= 0:
+            continue
+        h = state[int(indices[n, start])].double()
+        for i, t in enumerate(range(int(qsl[n]), int(qsl[n + 1]))):
+            h = h * g[t].double().exp()[:, None, None]
+            for j in range(nh):
+                kj = norm(k[t, :, j])
+                delta = v[t, :, j] - torch.einsum("hvk,hk->hv", h, kj)
+                delta = delta * beta[t, :, j, None].double()
+                h = h + delta[:, :, None] * kj[:, None, :]
+            out[t] = torch.einsum("hvk,hk->hv", h, norm(q[t]) * k_dim**-0.5)
+            final[int(indices[n, i])] = h
+    return out, final
+
+
+@pytest.mark.parametrize("state_dtype", [torch.float32, torch.bfloat16])
+@pytest.mark.parametrize("spec", [False, True])
+def test_gdp_decode_kernel_matches_fla_recurrent(state_dtype, spec):
+    """The SM8x Gated DeltaProduct decode kernel against upstream's fallback
+    (Householder updates expanded into steps of FLA's recurrent kernel), for
+    one-token decodes and ragged speculative windows, with q, k and v read
+    from strided rows.
+
+    The two kernels run the same operations; the compiler orders the 128-term
+    float32 sums of the l2 norms and of `state @ k` differently in each, so
+    they agree to float32 rounding rather than bit for bit: both stay as close
+    to the float64 recurrence, the bf16 outputs differ in at most 0.5% of the
+    values and then by one bf16 step, the states by a few float32 ulps."""
+    from vllm.models.mistral.mistral_large5.ampere.gdp_decode import gdp_decode
+    from vllm.models.mistral.mistral_large5.nvidia.gdp import gated_delta_net_decode
+
+    torch.manual_seed(7 + spec)
+    heads, k_dim, v_dim, nh, slots = 12, 128, 64, 3, 40
+    width = heads * k_dim * (1 + nh) + heads * nh * v_dim
+    if spec:
+        lens = [4, 1, 3, 4, 2, 4]
+        window = 4
+        accepted = torch.tensor([1, 3, 2, 4, 1, 2], device=DEVICE, dtype=torch.int32)
+    else:
+        lens = [1] * 9
+        window = 1
+        accepted = None
+    tokens = sum(lens)
+    qsl = torch.tensor([0, *lens], device=DEVICE).cumsum(0).int()
+    indices = torch.randperm(slots - 1, device=DEVICE)[: len(lens) * window] + 1
+    indices = indices.view(len(lens), window).int()
+    indices[1] = 0  # a padding row: NULL_BLOCK_ID
+    rows = torch.randn(tokens + 2, width + 5, device=DEVICE, dtype=torch.bfloat16)
+    mixed = rows[2:, 3 : 3 + width]
+    g = -torch.rand(tokens, heads, device=DEVICE) * 0.3
+    beta = torch.rand(tokens, heads, nh, device=DEVICE)
+    state0 = (torch.randn(slots, heads, v_dim, k_dim, device=DEVICE) * 0.2).to(
+        state_dtype
+    )
+
+    q, k, v = mixed.split([heads * k_dim, heads * nh * k_dim, heads * nh * v_dim], -1)
+    ref_state = state0.clone()
+    ref = gated_delta_net_decode(
+        q.reshape(tokens, heads, k_dim),
+        k.reshape(tokens, heads, nh, k_dim),
+        v.reshape(tokens, heads, nh, v_dim),
+        g,
+        beta,
+        ref_state,
+        indices,
+        qsl,
+        accepted,
+    )
+    state = state0.clone()
+    out = torch.zeros(tokens, heads, v_dim, device=DEVICE, dtype=torch.bfloat16)
+    gdp_decode(
+        mixed,
+        g,
+        beta,
+        state,
+        indices,
+        qsl,
+        accepted,
+        out,
+        num_k_heads=heads,
+        num_householder=nh,
+    )
+    live = torch.ones(tokens, dtype=torch.bool, device=DEVICE)
+    live[qsl[1] : qsl[2]] = False
+    assert (out[~live] == 0).all()
+    # The same slots are written, and no others.
+    touched = (state != state0).flatten(1).any(1)
+    assert torch.equal(touched, (ref_state != state0).flatten(1).any(1))
+    assert touched.sum() == sum(lens) - lens[1]
+
+    ref, out = ref[live].to(out.dtype), out[live]
+    bf16_step = 2.0**-7
+    assert (out != ref).float().mean() <= 0.005
+    assert ((out.float() - ref.float()).abs() <= bf16_step * ref.float().abs()).all()
+    state_step = bf16_step if state_dtype == torch.bfloat16 else 2e-6
+    scale = ref_state.float().abs().max()
+    assert (state.float() - ref_state.float()).abs().max() <= state_step * scale
+
+    if state_dtype == torch.float32:
+        # Neither kernel is further from the exact recurrence than the other.
+        exact_out, exact_state = _gdp_reference(
+            mixed, g, beta, state0, indices, qsl, accepted, heads, nh
+        )
+        for got_out, got_state in ((ref, ref_state), (out, state)):
+            err = (got_out.double() - exact_out[live]).abs()
+            assert (err <= 2 * bf16_step * exact_out[live].abs() + 1e-4).all()
+            for slot, exact in exact_state.items():
+                err = (got_state[slot].double() - exact).abs().max()
+                assert err <= 4e-6 * exact.abs().max()
