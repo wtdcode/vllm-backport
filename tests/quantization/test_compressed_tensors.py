@@ -1093,6 +1093,52 @@ def test_scheme_selection(
     )
 
 
+@pytest.mark.parametrize(
+    "capability,expected_scheme",
+    [((8, 6), CompressedTensorsWNA16), ((9, 0), CompressedTensorsW4A8Fp8)],
+)
+def test_w4a8_fp8_scheme_is_weight_only_on_sm8x(
+    monkeypatch, capability, expected_scheme
+):
+    """INT4 weights with dynamic per-token FP8 activations have no W4A8 kernel
+    on SM8x, where they run as W4A16; SM90 keeps the W4A8 scheme."""
+    from vllm.platforms.interface import DeviceCapability
+
+    monkeypatch.setattr(current_platform, "is_cuda", lambda: True)
+    monkeypatch.setattr(
+        current_platform,
+        "get_device_capability",
+        lambda *args, **kwargs: DeviceCapability(*capability),
+    )
+    weight_quant = QuantizationArgs(
+        num_bits=4,
+        type=QuantizationType.INT,
+        strategy=QuantizationStrategy.GROUP.value,
+        symmetric=True,
+        dynamic=False,
+        group_size=128,
+    )
+    input_quant = QuantizationArgs(
+        num_bits=8,
+        type=QuantizationType.FLOAT,
+        strategy=QuantizationStrategy.TOKEN.value,
+        symmetric=True,
+        dynamic=True,
+    )
+    config = CompressedTensorsConfig(
+        target_scheme_map={}, ignore=[], quant_format="pack-quantized"
+    )
+    assert config._is_fp8_w4a8_weight_only(weight_quant, input_quant) == (
+        capability[0] == 8
+    )
+    # Weight-only INT4 without activation quantization is not affected.
+    assert not config._is_fp8_w4a8_weight_only(weight_quant, None)
+    scheme = config._get_scheme_from_parts(
+        weight_quant=weight_quant, input_quant=input_quant, format="pack-quantized"
+    )
+    assert isinstance(scheme, expected_scheme)
+
+
 @pytest.mark.skipif(
     not current_platform.is_cuda_alike()
     or not current_platform.has_device_capability(75),
