@@ -16,7 +16,11 @@ from vllm.platforms import current_platform
 from vllm.v1.metrics.reader import Counter
 
 pytestmark = pytest.mark.skipif(
-    not current_platform.is_cuda(), reason="Flash adaptive DFly requires NVIDIA"
+    not current_platform.is_cuda()
+    # The SM8x route's ragged Triton backends do not trim verification
+    # requests on device.
+    or not current_platform.has_device_capability(90),
+    reason="Flash adaptive DFly requires NVIDIA SM90+",
 )
 
 

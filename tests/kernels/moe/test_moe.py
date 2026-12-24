@@ -1630,8 +1630,18 @@ def _pack_int4_ct(q: torch.Tensor) -> torch.Tensor:
 
 @pytest.mark.skipif(current_platform.is_rocm(), reason="Skip for rocm")
 @pytest.mark.usefixtures("default_vllm_config")
-@pytest.mark.parametrize("n", [128, 256])
-def test_marlin_moe_ct_weights_with_one_group_per_tp_shard(n: int):
+@pytest.mark.parametrize(
+    "k,n",
+    [
+        (1024, 128),
+        (1024, 256),
+        # Hy4.1-flash-INT4 latent experts: whole (EP), TP2 and TP4 shards.
+        (1536, 1536),
+        (1536, 768),
+        (1536, 384),
+    ],
+)
+def test_marlin_moe_ct_weights_with_one_group_per_tp_shard(k: int, n: int):
     """CT W4A16 weights prepared for Marlin match the dequantized weights when
     a TP shard of the intermediate dim holds one scale group (n == group size):
     gate/up still have `k / group_size` scale groups."""
@@ -1642,7 +1652,7 @@ def test_marlin_moe_ct_weights_with_one_group_per_tp_shard(n: int):
     )
 
     set_random_seed(0)
-    m, k, e, topk, group_size, dtype = 16, 1024, 8, 2, 128, torch.bfloat16
+    m, e, topk, group_size, dtype = 16, 8, 2, 128, torch.bfloat16
     quant_type = scalar_types.uint4b8
 
     def make(rows: int, cols: int):

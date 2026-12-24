@@ -70,7 +70,7 @@ def _reference(q, rows, valid, sinks):
 
 # 120 prefill rows exceed one CTA per SM, where the fp8 read narrows its tile.
 @pytest.mark.parametrize("query_len", [1, 40], ids=["decode", "prefill"])
-@pytest.mark.parametrize("heads", [4, 8])
+@pytest.mark.parametrize("heads", [4, 8, 16])
 @pytest.mark.parametrize("with_sink", [True, False])
 @pytest.mark.parametrize("kv_cache_dtype", ["bfloat16", "fp8_ds_mla"])
 def test_forward_mqa_matches_sink_softmax(query_len, heads, with_sink, kv_cache_dtype):
