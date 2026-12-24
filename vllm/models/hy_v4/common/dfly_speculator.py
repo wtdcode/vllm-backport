@@ -165,6 +165,8 @@ class HYV4DFlySpeculator(DraftModelSpeculator):
             "DecodeBenchConnector",
             "NixlConnector",
             "MooncakeConnector",
+            # Fork: a same-engine store and reload, like a prefix-cache hit.
+            "LMCacheMPConnector",
         ):
             raise ValueError(
                 "DFly supports PD disaggregation only with NixlConnector or "
