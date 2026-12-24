@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
+from vllm._custom_ops import reshape_and_cache_flash
 from vllm.config import SpeculativeConfig, VllmConfig
 from vllm.model_executor.layers.layernorm import GemmaRMSNorm
 from vllm.models.qwen4_exp.common import qsa_indexer as qsa_common
@@ -1992,6 +1993,12 @@ def test_qsa_block_expansion_correctness() -> None:
         # dominant keys (peaky softmax).
         pytest.param(32, 6, 1, 800, True, 5, "fp8_hard", id="tp4_r32_fp8_hard"),
         pytest.param(128, 24, 2, 1568, True, 7, "fp8_hard", id="tp1_r128_fp8_hard"),
+        # The cache as serving fills it: reshape_and_cache_flash into the
+        # uint8 storage (the only writer below sm_89).
+        pytest.param(32, 6, 1, 800, True, 5, "fp8_written", id="tp4_r32_fp8_written"),
+        pytest.param(
+            128, 24, 2, 1568, True, 7, "fp8_written", id="tp1_r128_fp8_written"
+        ),
     ],
 )
 def test_qsa_sparse_paged_attention_correctness(
@@ -2095,18 +2102,41 @@ def test_qsa_sparse_paged_attention_correctness(
             q = q * 4.5
             k_cache[:, :2] = k_cache[:, :2] * 3.0
         q = q.to(torch.float8_e4m3fn)
-        k_cache = (k_cache / k_scale).to(torch.float8_e4m3fn)
-        v_cache = (v_cache / v_scale).to(torch.float8_e4m3fn)
+        k_fp8 = (k_cache / k_scale).to(torch.float8_e4m3fn)
+        v_fp8 = (v_cache / v_scale).to(torch.float8_e4m3fn)
+        if kv == "fp8_written":
+            storage = torch.zeros(kv_cache.shape, dtype=torch.uint8, device="cuda")
+            k_bytes, v_bytes = storage.split(head_dim, dim=-1)
+            reshape_and_cache_flash(
+                k_cache.flatten(0, 1).contiguous(),
+                v_cache.flatten(0, 1).contiguous(),
+                k_bytes,
+                v_bytes,
+                torch.arange(num_cache_blocks * page_size, device="cuda"),
+                "fp8",
+                torch.tensor(k_scale, device="cuda"),
+                torch.tensor(v_scale, device="cuda"),
+            )
+            for written, cast in ((k_bytes, k_fp8), (v_bytes, v_fp8)):
+                steps = written.int() - cast.view(torch.uint8).int()
+                assert int(steps.abs().max()) <= 1
+            k_fp8 = k_bytes.view(torch.float8_e4m3fn)
+            v_fp8 = v_bytes.view(torch.float8_e4m3fn)
+        k_cache, v_cache = k_fp8, v_fp8
     else:
         k_scale, v_scale = 1.0, 1.0
+    k_arg, v_arg = k_cache, v_cache
+    if kv != "bf16" and not current_platform.has_device_capability(89):
+        # Below sm_89 the kernels take the raw e4m3 bytes, as the layer passes them.
+        k_arg, v_arg = k_cache.view(torch.uint8), v_cache.view(torch.uint8)
 
     actual = torch.full(q.shape, torch.nan, device="cuda", dtype=torch.bfloat16)
     # Poisoned out buffer: the assert below fails if any actual row is left
     # unwritten, which is what lets the caller skip zero-filling it.
     qsa_ops.qsa_sparse_paged_attention(
         q,
-        k_cache,
-        v_cache,
+        k_arg,
+        v_arg,
         block_indices,
         block_table,
         token_to_req,
