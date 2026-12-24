@@ -15,8 +15,8 @@ Status:
 | `MiMo-V2.6-Flash` | FP8 | BF16, `fp8` | Fully Supported (v0.14.0+) |
 | `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8` | Fully Supported (v0.14.0+) |
 | `Hy4-Flash` | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
-| `NemoChonk-Nano-95B-A7B` | MXFP8 + MXFP4 | `fp8_ds_mla` | Fully Supported (v0.14.5+) |
-| `NemoChonk-Flash-422B-A24B` | BF16 + MXFP4 | `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `NemoChonk-Nano-95B-A7B` | MXFP8 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `NemoChonk-Flash-422B-A24B` | BF16 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 
 Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
@@ -276,3 +276,20 @@ vllm serve tencent/Hy4-flash-FP8 \
 - Needs about 127 GiB of host memory for the Engram tables.
 - With LMCache drop `--speculative-config` (DFly does not work with a KV connector).
 - Thinking is set per request with `chat_template_kwargs: {"reasoning_effort": "high" | "no_think"}`.
+
+#### NemoChonk Nano / Flash (v0.14.5+)
+
+```bash
+vllm serve mistralai/NemoChonk-Nano-95B-A7B-Preview \
+  --served-model-name nemochonk-nano \
+  --tensor-parallel-size 4 \
+  --tokenizer-mode mistral --config-format mistral \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
+  --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral
+```
+
+- The KV cache is FP8 (`fp8_ds_mla`) by default; pass `--kv-cache-dtype bfloat16` for BF16.
+- Nano on two 48 GB GPUs: `--tensor-parallel-size 2 --max-model-len 131072 --gpu-memory-utilization 0.92`.
+- Flash (`mistralai/NemoChonk-Flash-422B-A24B-Preview`) on 8x 48 GB: `--tensor-parallel-size 4 --pipeline-parallel-size 2 --max-model-len 131072`.
+- More than two PCIe-only GPUs: set `NCCL_P2P_LEVEL=SYS VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC=1 VLLM_HIER_ALL_REDUCE='0,1;2,3'`.
+- LMCache: `--chunk-size B --separate-object-groups` on the server and `--prefix-cache-retention-interval B` on `vllm serve`, with B = 704 (Nano TP2), 384 (Nano TP4) or 512 (Flash TP4 x PP2).
