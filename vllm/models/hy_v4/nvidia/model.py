@@ -127,6 +127,7 @@ class HYV4DecoderLayer(nn.Module):
         prefix: str = "",
         topk_indices_buffer: torch.Tensor | None = None,
         ihc_sequence_parallel: bool = False,
+        kv_sharing_target_layer_name: str | None = None,
     ) -> None:
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -154,6 +155,7 @@ class HYV4DecoderLayer(nn.Module):
             layer_idx=layer_idx,
             topk_indices_buffer=topk_indices_buffer,
             reduce_results=not self.defer_reduction,
+            kv_sharing_target_layer_name=kv_sharing_target_layer_name,
         )
         self.input_layernorm = RMSNorm(config.hidden_size, config.rms_norm_eps)
         if config.mlp_layer_types[layer_idx] == "dense":
@@ -350,8 +352,10 @@ class HYV4Model(nn.Module):
             vllm_config, self.supports_ihc_sequence_parallel
         )
 
+        # The DFly drafter on the last stage embeds through the target table.
         if get_pp_group().is_first_rank or (
-            self.config.tie_word_embeddings and get_pp_group().is_last_rank
+            (self.config.tie_word_embeddings or self.dfly_enabled)
+            and get_pp_group().is_last_rank
         ):
             self.embed_tokens = VocabParallelEmbedding(
                 config.vocab_size,
@@ -531,7 +535,7 @@ class HYV4Model(nn.Module):
                 hidden_states, residual = layer(positions, hidden_states, residual)
 
         if not get_pp_group().is_last_rank:
-            buffers = {k: v[: positions.shape[0]] for k, v in self.pp_buffers.items()}
+            buffers = {k: v[: positions.shape[-1]] for k, v in self.pp_buffers.items()}
             if self.enable_ihc:
                 # hidden_states is [num_tokens, hc, h]; flatten the channel dim
                 # for PP transfer (matches the 2D receive buffer).

@@ -785,12 +785,18 @@ class CompressedTensorsConfig(QuantizationConfig):
         )
 
     @classmethod
-    def _is_fp8_w4a8_sm90(
+    def _is_fp8_w4a8_weight_only(
         cls, weight_quant: QuantizationArgs, input_quant: QuantizationArgs
     ) -> bool:
-        return cls._check_scheme_supported(
-            90, error=False, match_exact=True
-        ) and cls._is_fp8_w4a8(weight_quant, input_quant)
+        """SM8x has no W4A8 kernel (CUTLASS is SM90, Humming has no FP8
+        activation GEMM there): run INT4 weights with 16-bit activations."""
+        capability = current_platform.get_device_capability()
+        return (
+            current_platform.is_cuda()
+            and capability is not None
+            and capability.major == 8
+            and cls._is_fp8_w4a8(weight_quant, input_quant)
+        )
 
     @classmethod
     def _is_fp8_w8a8_sm90(
@@ -964,7 +970,16 @@ class CompressedTensorsConfig(QuantizationConfig):
         if self._is_mxfp8(weight_quant):
             return CompressedTensorsW8A8Mxfp8()
 
-        if self._is_fp8_w4a8_sm90(weight_quant, input_quant):
+        if self._is_fp8_w4a8_weight_only(weight_quant, input_quant):
+            return CompressedTensorsWNA16(
+                num_bits=weight_quant.num_bits,
+                strategy=weight_quant.strategy,
+                symmetric=weight_quant.symmetric,
+                group_size=weight_quant.group_size,
+                layer_name=layer_name,
+            )
+
+        if self._is_fp8_w4a8(weight_quant, input_quant):
             return CompressedTensorsW4A8Fp8(
                 num_bits=weight_quant.num_bits,
                 strategy=weight_quant.strategy,
