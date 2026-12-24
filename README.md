@@ -281,15 +281,11 @@ vllm serve tencent/Hy4-flash-FP8 \
 
 ```bash
 vllm serve mistralai/NemoChonk-Nano-95B-A7B-Preview \
-  --served-model-name nemochonk-nano \
   --tensor-parallel-size 4 \
   --tokenizer-mode mistral --config-format mistral \
   --speculative-config '{"method":"mtp","num_speculative_tokens":3}' \
   --enable-auto-tool-choice --tool-call-parser mistral --reasoning-parser mistral
 ```
 
-- The KV cache is FP8 (`fp8_ds_mla`) by default; pass `--kv-cache-dtype bfloat16` for BF16.
-- Nano on two 48 GB GPUs: `--tensor-parallel-size 2 --max-model-len 131072 --gpu-memory-utilization 0.92`.
-- Flash (`mistralai/NemoChonk-Flash-422B-A24B-Preview`) on 8x 48 GB: `--tensor-parallel-size 4 --pipeline-parallel-size 2 --max-model-len 131072`.
-- More than two PCIe-only GPUs: set `NCCL_P2P_LEVEL=SYS VLLM_ALLREDUCE_USE_FLASHINFER_PCIE_IPC=1 VLLM_HIER_ALL_REDUCE='0,1;2,3'`.
-- LMCache: `--chunk-size B --separate-object-groups` on the server and `--prefix-cache-retention-interval B` on `vllm serve`, with B = 704 (Nano TP2), 384 (Nano TP4) or 512 (Flash TP4 x PP2).
+- FP8 KV (`fp8_ds_mla`) is the default; `--kv-cache-dtype bfloat16` for BF16.
+- Flash: `--tensor-parallel-size 4 --pipeline-parallel-size 2`.
