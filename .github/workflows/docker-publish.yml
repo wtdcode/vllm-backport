@@ -155,7 +155,6 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Size build parallelism to this runner
-        id: parallelism
         run: |
           CORES=$(nproc)
           MEM_GB=$(( $(grep MemTotal /proc/meminfo | awk '{print $2}') / 1024 / 1024 ))
@@ -163,7 +162,8 @@ jobs:
           [ "$JOBS" -gt "$CORES" ] && JOBS=$CORES
           [ "$JOBS" -lt 2 ] && JOBS=2
           [ -n "${{ inputs.max_jobs }}" ] && JOBS="${{ inputs.max_jobs }}"
-          echo "max_jobs=$JOBS" | tee -a "$GITHUB_OUTPUT"
+          echo "max_jobs=$JOBS"
+          echo "$JOBS" > "$RUNNER_TEMP/max_jobs"
 
       - name: Compute image tags
         id: tags
@@ -230,9 +230,10 @@ jobs:
           cache-from: ${{ steps.tags.outputs.cache_from }}
           cache-to: ${{ steps.tags.outputs.cache_to }}
           # Parallelism goes in as a secret: it must not be part of the
-          # compile layer's cache key.
-          secrets: |
-            max_jobs=${{ steps.parallelism.outputs.max_jobs }}
+          # compile layer's cache key. A file, because `secrets:` values are
+          # masked in the log and the value is a single digit.
+          secret-files: |
+            max_jobs=${{ runner.temp }}/max_jobs
           build-args: |
             torch_cuda_arch_list=8.0 8.6 8.9
             nvcc_threads=1

@@ -480,6 +480,19 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 
 ARG vllm_target_device="cuda"
 ENV VLLM_TARGET_DEVICE=${vllm_target_device}
+# EPEL's ccache 3.x rejects nvcc's `-x cu` ("unsupported source language"), so
+# no CUDA object was ever cached. ccache 4 handles it.
+ARG CCACHE_VERSION=4.10.2
+ARG CCACHE_SHA256=80cab87bd510eca796467aee8e663c398239e0df1c4800a0b5dff11dca0b4f18
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        curl -fsSL -o /tmp/ccache.tar.xz \
+            https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-linux-x86_64.tar.xz \
+        && echo "${CCACHE_SHA256}  /tmp/ccache.tar.xz" | sha256sum -c - \
+        && tar -xJf /tmp/ccache.tar.xz -C /usr/bin --strip-components=1 \
+            ccache-${CCACHE_VERSION}-linux-x86_64/ccache \
+        && rm /tmp/ccache.tar.xz; \
+    fi \
+    && ccache --version | head -1
 ENV CCACHE_DIR=/root/.cache/ccache
 # The optional `max_jobs` secret overrides MAX_JOBS without entering the layer
 # cache key, so builders of different sizes share one registry cache (leave the
