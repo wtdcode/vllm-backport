@@ -645,6 +645,10 @@ class HYV4DFlyForCausalLM(nn.Module):
                 "v_zero_point",
             ):
                 continue
+            # Fork: Marlin's empty zero-point placeholder (symmetric W4A16 on
+            # SM8x) is not a checkpoint tensor.
+            if name.endswith(".w_zp") and param.numel() == 0:
+                continue
             dtype = (
                 param.dtype
                 if param.dtype in (torch.float8_e4m3fn, torch.int32, torch.int64)
