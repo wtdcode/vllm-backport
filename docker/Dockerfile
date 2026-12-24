@@ -481,17 +481,29 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 ARG vllm_target_device="cuda"
 ENV VLLM_TARGET_DEVICE=${vllm_target_device}
 ENV CCACHE_DIR=/root/.cache/ccache
+# The optional `max_jobs` secret overrides MAX_JOBS without entering the layer
+# cache key, so builders of different sizes share one registry cache (leave the
+# `max_jobs` build arg at its default when using it).
 RUN --mount=type=cache,target=/root/.cache/ccache \
     --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=secret,id=max_jobs,required=false \
     if [ "$USE_SCCACHE" != "1" ]; then \
         # Clean any existing CMake artifacts
         rm -rf .deps && \
         mkdir -p .deps && \
+        if [ -s /run/secrets/max_jobs ]; then export MAX_JOBS="$(cat /run/secrets/max_jobs)"; fi && \
+        echo "csrc-build: MAX_JOBS=${MAX_JOBS} NVCC_THREADS=${NVCC_THREADS} nproc=$(nproc)" && \
+        ccache -z && \
         export VLLM_USE_PRECOMPILED="${VLLM_USE_PRECOMPILED}" && \
         export VLLM_PRECOMPILED_WHEEL_COMMIT="${VLLM_MERGE_BASE_COMMIT}" && \
         export VLLM_DOCKER_BUILD_CONTEXT=1 && \
         export DEEPGEMM_PYTHON_INTERPRETERS=$(cat /tmp/dg_pythons.txt) && \
-        python3 setup.py bdist_wheel --dist-dir=dist --py-limited-api=cp38; \
+        python3 setup.py bdist_wheel --dist-dir=dist --py-limited-api=cp38 && \
+        ccache -s && \
+        find build -name .ninja_log -exec awk 'NR>1 { \
+            k = ($4 ~ /flash[-_]attn/) ? "flash-attn" : ($4 ~ /marlin/) ? "marlin" : "other"; \
+            s[k] += ($2 - $1) / 1000; n[k]++ } \
+            END { for (k in s) printf "ninja %s: %d outputs, %d s\n", k, n[k], s[k] }' {} + ; \
     fi
 
 #################### CSRC BUILD IMAGE ####################
@@ -680,7 +692,9 @@ ARG nvcc_threads
 ENV NVCC_THREADS=$nvcc_threads
 
 RUN --mount=type=cache,target=/opt/uv/cache \
-    git clone ${LMCACHE_REPO} /workspace/lmcache-src \
+    --mount=type=secret,id=max_jobs,required=false \
+    if [ -s /run/secrets/max_jobs ]; then export MAX_JOBS="$(cat /run/secrets/max_jobs)"; fi \
+    && git clone ${LMCACHE_REPO} /workspace/lmcache-src \
     && cd /workspace/lmcache-src \
     && git checkout ${LMCACHE_REF} \
     && uv pip install --python /opt/venv/bin/python3 pip -r requirements/build.txt \
