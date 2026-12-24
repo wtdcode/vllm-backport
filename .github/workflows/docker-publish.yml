@@ -138,7 +138,7 @@ jobs:
               --mount=type=bind,source=.,target=/in \
               echo "$STAMP" && cp -a /in/. /root/.cache/ccache/
           EOF
-          sudo rm -rf ccache-dir
+          rm -rf ccache-dir
 
       - name: Check for the Docker Hub token
         id: hub
@@ -242,7 +242,7 @@ jobs:
       - name: Extract ccache from build
         if: ${{ always() }}
         run: |
-          sudo rm -rf ccache-dir
+          rm -rf ccache-dir
           mkdir -p "$RUNNER_TEMP/empty"
           docker buildx build -f - --build-arg STAMP=$(date +%s) \
             --output type=local,dest=ccache-dir "$RUNNER_TEMP/empty" <<'EOF'
@@ -268,7 +268,7 @@ jobs:
           awk 'NR==1{m=$2;d=$5;e=$6} {if($2<m)m=$2; if($3>s)s=$3; if($4>l)l=$4; if($5<d)d=$5; if($6!=""&&$6<e)e=$6}
                END{printf "samples=%d min MemAvailable=%.1f GiB, max swap used=%.1f GiB, max load1=%.1f, min free /=%.1f GiB, min free /mnt=%.1f GiB\n", NR, m/1048576, s/1048576, l, d/1048576, e/1048576}' \
             "$RUNNER_TEMP/monitor.log" | tee -a "$GITHUB_STEP_SUMMARY"
-          sudo dmesg | grep -i -E 'out of memory|oom-kill' | tail -5 || true
+          sudo -n dmesg 2>/dev/null | grep -i -E 'out of memory|oom-kill' | tail -5 || true
           df -h / /mnt 2>/dev/null || df -h /
           docker system df || true
           docker buildx du 2>/dev/null | tail -3 || true
