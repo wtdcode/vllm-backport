@@ -127,3 +127,18 @@ def test_forward_mqa_matches_sink_softmax(query_len, heads, with_sink, kv_cache_
 
     expected = _reference(q, rows, valid, sinks)
     torch.testing.assert_close(out.float(), expected, rtol=2**-6, atol=4e-3)
+
+
+@pytest.mark.parametrize("heads", [8, 16])
+def test_fp8_ds_mla_decode_wide_tile_rule_fits_shared_memory(monkeypatch, heads):
+    """Few-query decode takes the 32-key tile only where it compiles (#138)."""
+    from vllm.v1.attention.ops import rocm_aiter_mla_sparse as sparse_ops
+
+    block_h = sparse_ops._decode_block_h(heads)
+    takes_wide = sparse_ops._fp8_ds_mla_wide_tile(block_h)
+    # The tile the rule picks must compile and match the reference.
+    test_forward_mqa_matches_sink_softmax(1, heads, True, "fp8_ds_mla")
+    if not takes_wide:
+        return
+    monkeypatch.setattr(sparse_ops, "_fp8_ds_mla_wide_tile", lambda block_h: True)
+    test_forward_mqa_matches_sink_softmax(1, heads, False, "fp8_ds_mla")

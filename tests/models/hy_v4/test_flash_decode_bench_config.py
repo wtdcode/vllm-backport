@@ -113,6 +113,7 @@ def test_dfly_lmcache_connector_needs_logit_correction_draft(
     speculator._draft_vllm_config = SimpleNamespace(quant_config=None)
     speculator.dtype = torch.bfloat16
     speculator.enable_adaptive_verification = False
+    speculator.attention_cls = object  # type: ignore[misc]
     speculator.vllm_config = SimpleNamespace(
         kv_transfer_config=(
             SimpleNamespace(kv_connector=connector) if connector else None
