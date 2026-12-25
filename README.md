@@ -6,20 +6,22 @@ Status:
 
 | Supported Models | Quantization | KV Cache | Status |
 | --- | --- | --- | --- |
-| `DeepSeek-v4-Flash-0731` | Native FP4 | `fp8_ds_mla` | Fully Supported (0.6.0+) |
+| `DeepSeek-v4-Flash-0731`\* | Native FP4 | `fp8_ds_mla` | Fully Supported (0.6.0+) |
 | `Qwen3.8-27B` | BF16, AWQ W4A16 | BF16, `fp8` | Fully Supported (v0.8.0+) |
-| `Qwen3.8-Flash-Next` | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16) | BF16, `fp8` | Fully Supported (v0.9.0+) |
-| `GLM-5.3-Flash` | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/GLM-5.3-Flash-AWQ-W4A16) | BF16, `fp8` | Fully Supported (v0.11.2+) |
-| `DeepSeek-V4-Flash-Vision-Exp` | Native FP4 | `fp8_ds_mla` | Fully Supported (v0.13.0+) |
-| `DeepSeek-V4.1-Flash` | Native FP4 with Engram | `nvfp4_ds_mla` (sm80), `fp8_ds_mla` | Fully Supported (v0.13.0+) |
-| `MiMo-V2.6-Flash` | FP8 | BF16, `fp8` | Fully Supported (v0.14.0+) |
-| `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8` | Fully Supported (v0.14.0+) |
-| `Hy4-Flash` | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
-| `NemoChonk-Nano-95B-A7B` | MXFP8 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
-| `NemoChonk-Flash-422B-A24B` | BF16 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `Qwen3.8-Flash-Next` | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16)\* | BF16, `fp8` | Fully Supported (v0.9.0+) |
+| `GLM-5.3-Flash`\* | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/GLM-5.3-Flash-AWQ-W4A16) | BF16, `fp8` | Fully Supported (v0.11.2+) |
+| `DeepSeek-V4-Flash-Vision-Exp`\* | Native FP4 | `fp8_ds_mla` | Fully Supported (v0.13.0+) |
+| `DeepSeek-V4.1-Flash` | Native FP4 with Engram | `nvfp4_ds_mla` (sm80), `fp8_ds_mla`\* | Fully Supported (v0.13.0+) |
+| `MiMo-V2.6-Flash` | FP8 | BF16, `fp8`\* | Fully Supported (v0.14.0+) |
+| `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8`\* | Fully Supported (v0.14.0+) |
+| `Hy4-Flash`\* | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
+| `NemoChonk-Nano-95B-A7B`\* | MXFP8 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `NemoChonk-Flash-422B-A24B`\* | BF16 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 | `Inkling-2-Mini` | NVFP4 + MXFP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
 | `Qwen4-35B-A3B` | BF16, FP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
-| `Hy4.1-Flash` | INT4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `Hy4.1-Flash`\* | INT4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+
+\* Not supported by stock vLLM on these GPUs.
 
 Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
