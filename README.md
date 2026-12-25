@@ -11,7 +11,7 @@ Status:
 | `Qwen3.8-Flash-Next` | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/Qwen3.8-Flash-Next-AWQ-W4A16)\* | BF16, `fp8` | Fully Supported (v0.9.0+) |
 | `GLM-5.3-Flash`\* | FP8, [AWQ W4A16](https://huggingface.co/wtdcode/GLM-5.3-Flash-AWQ-W4A16) | BF16, `fp8` | Fully Supported (v0.11.2+) |
 | `DeepSeek-V4-Flash-Vision-Exp`\* | Native FP4 | `fp8_ds_mla` | Fully Supported (v0.13.0+) |
-| `DeepSeek-V4.1-Flash` | Native FP4 with Engram | `nvfp4_ds_mla` (sm80), `fp8_ds_mla`\* | Fully Supported (v0.13.0+) |
+| `DeepSeek-V4.1-Flash`\* | Native FP4 with Engram | `nvfp4_ds_mla` (sm80), `fp8_ds_mla` | Fully Supported (v0.13.0+) |
 | `MiMo-V2.6-Flash` | FP8 | BF16, `fp8`\* | Fully Supported (v0.14.0+) |
 | `MiniMax-M3.1-Flash` | MXFP8 + NVFP4 | BF16, `fp8`\* | Fully Supported (v0.14.0+) |
 | `Hy4-Flash`\* | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
@@ -21,7 +21,7 @@ Status:
 | `Qwen4-35B-A3B` | BF16, FP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
 | `Hy4.1-Flash`\* | INT4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 
-\* Not supported by stock vLLM on these GPUs.
+\* Not supported by stock vLLM on these GPUs; stock vLLM does not maintain Ampere kernels by default.
 
 Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
