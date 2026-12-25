@@ -17,6 +17,9 @@ Status:
 | `Hy4-Flash` | FP8 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.1+) |
 | `NemoChonk-Nano-95B-A7B` | MXFP8 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 | `NemoChonk-Flash-422B-A24B` | BF16 + MXFP4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
+| `Inkling-2-Mini` | NVFP4 + MXFP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
+| `Qwen4-35B-A3B` | BF16, FP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
+| `Hy4.1-Flash` | INT4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 
 Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
@@ -289,3 +292,41 @@ vllm serve mistralai/NemoChonk-Nano-95B-A7B-Preview \
 
 - FP8 KV (`fp8_ds_mla`) is the default; `--kv-cache-dtype bfloat16` for BF16.
 - Flash: `--tensor-parallel-size 4 --pipeline-parallel-size 2`.
+
+#### Inkling-2-Mini (v0.14.5+)
+
+```bash
+vllm serve thinkingmachines/Inkling-2-Mini \
+  --max-model-len 262144 \
+  --speculative-config '{"method":"dspark","num_speculative_tokens":7,"draft_sample_method":"probabilistic"}' \
+  --enable-auto-tool-choice --tool-call-parser inkling --reasoning-parser inkling
+```
+
+- FP8 KV: `--kv-cache-dtype fp8`.
+
+#### Qwen4-35B-A3B (v0.14.5+)
+
+```bash
+vllm serve Qwen/Qwen4-35B-A3B-FP8 \
+  --trust-remote-code \
+  --max-model-len 131072 \
+  --speculative-config '{"method":"mtp","num_speculative_tokens":3,"index_share_for_mtp_iteration":true}' \
+  --enable-auto-tool-choice --tool-call-parser qwen4 --reasoning-parser qwen4
+```
+
+- FP8 KV: `--kv-cache-dtype fp8`.
+- BF16 checkpoint (`Qwen/Qwen4-35B-A3B`): `--tensor-parallel-size 2`.
+
+#### Hy4.1-Flash (v0.14.5+)
+
+```bash
+vllm serve tencent/Hy4.1-flash-INT4 \
+  --tensor-parallel-size 4 --pipeline-parallel-size 2 --enable-expert-parallel \
+  --engram-config '{"cpu_offload":false}' \
+  --dtype bfloat16 --max-model-len 131072 \
+  --kv-cache-dtype fp8_ds_mla \
+  --speculative-config '{"num_speculative_tokens":7,"method":"dfly"}' \
+  --enable-auto-tool-choice --tool-call-parser hy_v4 --reasoning-parser hy_v4
+```
+
+- BF16 KV: omit `--kv-cache-dtype`.
