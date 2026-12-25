@@ -166,6 +166,7 @@ class HYV4DFlySpeculator(DraftModelSpeculator):
             "NixlConnector",
             "MooncakeConnector",
             # Fork: a same-engine store and reload, like a prefix-cache hit.
+            # Verified with the Hy4.1 draft only; see load_model.
             "LMCacheMPConnector",
         ):
             raise ValueError(
@@ -278,6 +279,16 @@ class HYV4DFlySpeculator(DraftModelSpeculator):
         else:
             draft.logits_processor.head_dtype = self.vllm_config.model_config.head_dtype
         self.use_logit_correction = draft.model.logit_correction is not None
+        kv_transfer = self.vllm_config.kv_transfer_config
+        if (
+            kv_transfer is not None
+            and kv_transfer.kv_connector == "LMCacheMPConnector"
+            and not self.use_logit_correction
+        ):
+            raise ValueError(
+                "DFly with LMCacheMPConnector is supported for Hy4.1 only; "
+                "drop --speculative-config"
+            )
         self.use_confidence_head = (
             self.enable_adaptive_verification
             and draft.model.confidence_head is not None
