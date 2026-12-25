@@ -5139,17 +5139,18 @@ def _decode_cu_count() -> int:
 
 
 @functools.lru_cache
-def _fp8_ds_mla_wide_tile(block_h: int) -> bool:
-    """Whether the 32-key tile of the fp8_ds_mla row read fits.
-
-    It needs 107 KB of shared memory with 16 heads per block and 98 KB with 8,
-    so sm86/sm89 (99 KB) take it only for the 8-head block.
-    """
+def _fp8_ds_mla_wide_tile() -> bool:
+    """Whether the 32-key tile of the fp8_ds_mla row read (93 KB smem) fits."""
     try:
         smem = torch.cuda.get_device_properties(0).shared_memory_per_block_optin
     except Exception:
         return False
-    return smem >= (110 if block_h > 8 else 98) * 1024
+    return smem >= 96 * 1024
+
+
+# Head tiles whose 32-key tile did not compile here (#138: some toolchains
+# need 107 KB for 16 heads where others need 91 KB).
+_FP8_DS_MLA_WIDE_TILE_FAILED: set[int] = set()
 
 
 def _decode_partial_iters(
@@ -6058,44 +6059,57 @@ def rocm_sparse_attn_fp8_ds_mla(
     # One CTA per SM is latency-bound and takes the wide tile on 8 warps;
     # beyond that the narrow tile's occupancy wins (A100: -15% at 1k tokens).
     wide = (
-        _fp8_ds_mla_wide_tile(block_h)
+        _fp8_ds_mla_wide_tile()
+        and block_h not in _FP8_DS_MLA_WIDE_TILE_FAILED
         and num_queries * head_blocks <= _decode_cu_count()
     )
-    _sparse_attn_decode_ragged_kernel[(num_queries, head_blocks)](
-        q,
-        kv,
-        indices,
-        indptr,
-        kv,
-        indices,
-        indptr,
-        attn_sink,
-        get_e4m3fn_bf16_lut(q.device),
-        output,
-        q.stride(0),
-        q.stride(1),
-        output.stride(0),
-        output.stride(1),
-        kv.stride(0),
-        0,
-        kv.shape[0],
-        0,
-        1,
-        1,
-        float(scale),
-        num_heads,
-        HAS_ATTN_SINK=has_attn_sink,
-        HAS_EXTRA=False,
-        NOPE_DIM=512,
-        NOPE_BLOCK=512,
-        ROPE_DIM=64,
-        IS_FNUZ_MAIN=False,
-        IS_FNUZ_EXTRA=False,
-        BLOCK_H=block_h,
-        BLOCK_K=32 if wide else 16,
-        ROW_RECORDS=True,
-        num_warps=8 if wide else 4,
-    )
+
+    def launch(wide: bool) -> None:
+        _sparse_attn_decode_ragged_kernel[(num_queries, head_blocks)](
+            q,
+            kv,
+            indices,
+            indptr,
+            kv,
+            indices,
+            indptr,
+            attn_sink,
+            get_e4m3fn_bf16_lut(q.device),
+            output,
+            q.stride(0),
+            q.stride(1),
+            output.stride(0),
+            output.stride(1),
+            kv.stride(0),
+            0,
+            kv.shape[0],
+            0,
+            1,
+            1,
+            float(scale),
+            num_heads,
+            HAS_ATTN_SINK=has_attn_sink,
+            HAS_EXTRA=False,
+            NOPE_DIM=512,
+            NOPE_BLOCK=512,
+            ROPE_DIM=64,
+            IS_FNUZ_MAIN=False,
+            IS_FNUZ_EXTRA=False,
+            BLOCK_H=block_h,
+            BLOCK_K=32 if wide else 16,
+            ROW_RECORDS=True,
+            num_warps=8 if wide else 4,
+        )
+
+    if wide:
+        from triton.runtime.errors import OutOfResources
+
+        try:
+            launch(True)
+            return
+        except OutOfResources:
+            _FP8_DS_MLA_WIDE_TILE_FAILED.add(block_h)
+    launch(False)
 
 
 def rocm_sparse_attn_decode_bf16(
