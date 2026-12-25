@@ -80,7 +80,7 @@
       "default": "https://github.com/wtdcode/LMCache.git"
     },
     "LMCACHE_REF": {
-      "default": "6fb688cd2b329367d1d5cfae2936744b59b8fbd5"
+      "default": "97cc79aa84c5fdf1de834cfdd84863088bac885d"
     },
     "GDRCOPY_CUDA_VERSION": {
       "default": "12.8"
