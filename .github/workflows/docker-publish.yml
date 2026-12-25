@@ -1,11 +1,12 @@
 name: Docker Publish
 
-# ci-hosted branch: GitHub-hosted runner bring-up. Before merging to master,
-# restore the master/tag triggers and set PUBLISH_RELEASE_TAGS to "true".
 on:
   push:
     branches:
-      - ci-hosted
+      - master
+      - dsv4-a6000-opt
+    tags:
+      - "v*"
     paths-ignore:
       - "**.md"
       - "docs/**"
@@ -32,7 +33,7 @@ env:
   IMAGE: lazymio/vllm-backport
   # "true" lets master and v* tag builds move latest* / version tags and the
   # self-hosted `buildcache`. Anything else only ever writes ci-* tags.
-  PUBLISH_RELEASE_TAGS: "false"
+  PUBLISH_RELEASE_TAGS: "true"
 
 jobs:
   cancel-stale:
