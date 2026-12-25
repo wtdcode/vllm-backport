@@ -480,18 +480,43 @@ RUN --mount=type=cache,target=/opt/uv/cache \
 
 ARG vllm_target_device="cuda"
 ENV VLLM_TARGET_DEVICE=${vllm_target_device}
+# EPEL's ccache 3.x rejects nvcc's `-x cu` ("unsupported source language"), so
+# no CUDA object was ever cached. ccache 4 handles it.
+ARG CCACHE_VERSION=4.10.2
+ARG CCACHE_SHA256=80cab87bd510eca796467aee8e663c398239e0df1c4800a0b5dff11dca0b4f18
+RUN if [ "$(uname -m)" = "x86_64" ]; then \
+        curl -fsSL -o /tmp/ccache.tar.xz \
+            https://github.com/ccache/ccache/releases/download/v${CCACHE_VERSION}/ccache-${CCACHE_VERSION}-linux-x86_64.tar.xz \
+        && echo "${CCACHE_SHA256}  /tmp/ccache.tar.xz" | sha256sum -c - \
+        && tar -xJf /tmp/ccache.tar.xz -C /usr/bin --strip-components=1 \
+            ccache-${CCACHE_VERSION}-linux-x86_64/ccache \
+        && rm /tmp/ccache.tar.xz; \
+    fi \
+    && ccache --version | head -1
 ENV CCACHE_DIR=/root/.cache/ccache
+# The optional `max_jobs` secret overrides MAX_JOBS without entering the layer
+# cache key, so builders of different sizes share one registry cache (leave the
+# `max_jobs` build arg at its default when using it).
 RUN --mount=type=cache,target=/root/.cache/ccache \
     --mount=type=cache,target=/opt/uv/cache \
+    --mount=type=secret,id=max_jobs,required=false \
     if [ "$USE_SCCACHE" != "1" ]; then \
         # Clean any existing CMake artifacts
         rm -rf .deps && \
         mkdir -p .deps && \
+        if [ -s /run/secrets/max_jobs ]; then export MAX_JOBS="$(cat /run/secrets/max_jobs)"; fi && \
+        echo "csrc-build: MAX_JOBS=${MAX_JOBS} NVCC_THREADS=${NVCC_THREADS} nproc=$(nproc)" && \
+        ccache -z && \
         export VLLM_USE_PRECOMPILED="${VLLM_USE_PRECOMPILED}" && \
         export VLLM_PRECOMPILED_WHEEL_COMMIT="${VLLM_MERGE_BASE_COMMIT}" && \
         export VLLM_DOCKER_BUILD_CONTEXT=1 && \
         export DEEPGEMM_PYTHON_INTERPRETERS=$(cat /tmp/dg_pythons.txt) && \
-        python3 setup.py bdist_wheel --dist-dir=dist --py-limited-api=cp38; \
+        python3 setup.py bdist_wheel --dist-dir=dist --py-limited-api=cp38 && \
+        ccache -s && \
+        find build -name .ninja_log -exec awk 'NR>1 { \
+            k = ($4 ~ /flash[-_]attn/) ? "flash-attn" : ($4 ~ /marlin/) ? "marlin" : "other"; \
+            s[k] += ($2 - $1) / 1000; n[k]++ } \
+            END { for (k in s) printf "ninja %s: %d outputs, %d s\n", k, n[k], s[k] }' {} + ; \
     fi
 
 #################### CSRC BUILD IMAGE ####################
@@ -680,7 +705,9 @@ ARG nvcc_threads
 ENV NVCC_THREADS=$nvcc_threads
 
 RUN --mount=type=cache,target=/opt/uv/cache \
-    git clone ${LMCACHE_REPO} /workspace/lmcache-src \
+    --mount=type=secret,id=max_jobs,required=false \
+    if [ -s /run/secrets/max_jobs ]; then export MAX_JOBS="$(cat /run/secrets/max_jobs)"; fi \
+    && git clone ${LMCACHE_REPO} /workspace/lmcache-src \
     && cd /workspace/lmcache-src \
     && git checkout ${LMCACHE_REF} \
     && uv pip install --python /opt/venv/bin/python3 pip -r requirements/build.txt \
