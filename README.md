@@ -21,7 +21,7 @@ Status:
 | `Qwen4-35B-A3B` | BF16, FP8 | BF16, `fp8` | Fully Supported (v0.14.5+) |
 | `Hy4.1-Flash`\* | INT4 | BF16, `fp8_ds_mla` | Fully Supported (v0.14.5+) |
 
-Not supported by stock vLLM on these GPUs: \* model, † quantization, ‡ KV cache. Stock vLLM does not maintain Ampere kernels by default.
+<sub><i>Not supported by stock vLLM on these GPUs: &ast; model, † quantization, ‡ KV cache. Stock vLLM does not maintain Ampere kernels by default.</i></sub>
 
 Note we have a paired [LMCache](https://github.com/wtdcode/LMCache/tree/vllm-backport) fork for production kvcache serving, **which is also built into our docker images.**
 
