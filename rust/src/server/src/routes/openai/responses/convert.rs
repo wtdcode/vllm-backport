@@ -450,7 +450,7 @@ fn convert_input(
             ResponseInputItem::FunctionCallOutput(output) => {
                 assistant.flush(&mut messages);
                 messages.push(ChatMessage::tool_response(
-                    output.output.into_text_content()?,
+                    convert_content_parts(output.output)?,
                     output.call_id,
                 ));
             }
@@ -492,7 +492,7 @@ fn convert_input(
     Ok((messages, continue_final))
 }
 
-/// Convert message content into internal chat content.
+/// Convert message or tool output content into internal chat content.
 fn convert_content_parts(content: ResponseMessageContent) -> Result<ChatContent, ApiError> {
     match content {
         ResponseMessageContent::Text(text) => Ok(ChatContent::Text(text)),
@@ -657,35 +657,6 @@ fn assistant_text_blocks(
         }]);
     }
     Ok(texts.into_iter().map(|text| AssistantContentBlock::Text { text }).collect())
-}
-
-impl ResponseMessageContent {
-    /// Lower `function_call_output` content, keeping its text parts so the
-    /// renderer joins them as for a chat tool message; non-text parts are
-    /// rejected (tool outputs support text only in this frontend).
-    fn into_text_content(self) -> Result<ChatContent, ApiError> {
-        match self {
-            Self::Text(text) => Ok(ChatContent::Text(text)),
-            Self::Parts(parts) => parts
-                .into_iter()
-                .map(|part| -> Result<ChatContentPart, ApiError> {
-                    match part {
-                        ResponseInputContentPart::InputText { text }
-                        | ResponseInputContentPart::OutputText { text, .. } => {
-                            Ok(ChatContentPart::text(text))
-                        }
-                        other => bail_invalid_request!(
-                            param = "input",
-                            "function_call_output only supports text content parts; got part type \
-                         '{}'",
-                            part_type_name(&other)
-                        ),
-                    }
-                })
-                .try_collect()
-                .map(ChatContent::Parts),
-        }
-    }
 }
 
 /// Build the `usage` block of a completed response.
@@ -1092,6 +1063,89 @@ mod tests {
                 ),
             ]
         );
+    }
+
+    #[test]
+    fn tool_output_image_parts_reach_the_renderer_like_message_images() {
+        let input = serde_json::from_value(json!([
+            {"role": "user", "content": "Describe the screenshot."},
+            {
+                "type": "function_call",
+                "call_id": "call_1",
+                "name": "read_image",
+                "arguments": "{}"
+            },
+            {
+                "type": "function_call_output",
+                "call_id": "call_1",
+                "output": [
+                    {"type": "input_text", "text": "Screenshot attached."},
+                    {
+                        "type": "input_image",
+                        "image_url": "data:image/png;base64,AAAA",
+                        "detail": "original"
+                    }
+                ]
+            }
+        ]))
+        .expect("deserialize Responses input");
+
+        let (messages, _) = convert_input(&None, input).expect("convert Responses input");
+        assert_eq!(
+            messages[1..],
+            [
+                ChatMessage::assistant_blocks(vec![AssistantContentBlock::ToolCall(
+                    AssistantToolCall {
+                        id: "call_1".to_string(),
+                        name: "read_image".to_string(),
+                        arguments: "{}".to_string(),
+                    },
+                )]),
+                ChatMessage::tool_response(
+                    ChatContent::Parts(vec![
+                        ChatContentPart::text("Screenshot attached."),
+                        ChatContentPart::ImageUrl {
+                            image_url: "data:image/png;base64,AAAA".to_string(),
+                            detail: Some(llm_multimodal::ImageDetail::High),
+                            uuid: None,
+                        },
+                    ]),
+                    "call_1",
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn tool_output_image_parts_follow_message_image_rules() {
+        for (output, message) in [
+            (
+                json!([{"type": "input_image", "file_id": "file_123"}]),
+                "input_image parts with file_id are not supported; pass an image_url instead.",
+            ),
+            (
+                json!([{"type": "input_image"}]),
+                "input_image parts require 'image_url'.",
+            ),
+            (
+                json!([{"type": "input_file", "file_id": "file_123"}]),
+                "input_file parts are not supported by this frontend.",
+            ),
+        ] {
+            let input = serde_json::from_value(json!([
+                {"role": "user", "content": "look"},
+                {
+                    "type": "function_call_output",
+                    "call_id": "call_1",
+                    "output": output
+                }
+            ]))
+            .expect("deserialize Responses input");
+            let error = convert_input(&None, input).expect_err("reject unsupported output part");
+            let response = error.to_error_response();
+            assert_eq!(response.error.param.as_deref(), Some("input"), "{output}");
+            assert_eq!(response.error.message, message, "{output}");
+        }
     }
 
     #[test]
