@@ -5139,13 +5139,17 @@ def _decode_cu_count() -> int:
 
 
 @functools.lru_cache
-def _fp8_ds_mla_wide_tile() -> bool:
-    """Whether the 32-key tile of the fp8_ds_mla row read (93 KB smem) fits."""
+def _fp8_ds_mla_wide_tile(block_h: int) -> bool:
+    """Whether the 32-key tile of the fp8_ds_mla row read fits.
+
+    It needs 107 KB of shared memory with 16 heads per block and 98 KB with 8,
+    so sm86/sm89 (99 KB) take it only for the 8-head block.
+    """
     try:
         smem = torch.cuda.get_device_properties(0).shared_memory_per_block_optin
     except Exception:
         return False
-    return smem >= 96 * 1024
+    return smem >= (110 if block_h > 8 else 98) * 1024
 
 
 def _decode_partial_iters(
@@ -6053,7 +6057,10 @@ def rocm_sparse_attn_fp8_ds_mla(
     head_blocks = triton.cdiv(num_heads, block_h)
     # One CTA per SM is latency-bound and takes the wide tile on 8 warps;
     # beyond that the narrow tile's occupancy wins (A100: -15% at 1k tokens).
-    wide = _fp8_ds_mla_wide_tile() and num_queries * head_blocks <= _decode_cu_count()
+    wide = (
+        _fp8_ds_mla_wide_tile(block_h)
+        and num_queries * head_blocks <= _decode_cu_count()
+    )
     _sparse_attn_decode_ragged_kernel[(num_queries, head_blocks)](
         q,
         kv,

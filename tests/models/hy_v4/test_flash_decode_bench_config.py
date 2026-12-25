@@ -37,6 +37,7 @@ def test_dfly_speculator_config_rejects_unknown_rejection_method():
         ("DecodeBenchConnector", True),
         ("NixlConnector", True),
         ("MooncakeConnector", True),
+        ("LMCacheMPConnector", True),
         ("LMCacheConnectorV1", False),
     ],
 )
@@ -60,3 +61,65 @@ def test_dfly_speculator_kv_connector_guard(monkeypatch, connector: str, allowed
             cfg,  # type: ignore[arg-type]
             torch.device("cpu"),
         )
+
+
+@pytest.mark.parametrize(
+    ("connector", "logit_correction", "allowed"),
+    [
+        (None, False, True),
+        (None, True, True),
+        ("NixlConnector", False, True),
+        ("LMCacheMPConnector", True, True),
+        ("LMCacheMPConnector", False, False),
+    ],
+)
+def test_dfly_lmcache_connector_needs_logit_correction_draft(
+    monkeypatch, connector: str | None, logit_correction: bool, allowed: bool
+):
+    """LMCache hits were verified with the Hy4.1 draft (logit correction) only."""
+
+    class _Draft:
+        has_own_lm_head = True
+        lm_head = object()
+        config = SimpleNamespace()
+        logits_processor = SimpleNamespace()
+        model = SimpleNamespace(
+            embed_tokens=SimpleNamespace(
+                weight=SimpleNamespace(dtype=torch.bfloat16)
+            ),
+            logit_correction=object() if logit_correction else None,
+            confidence_head=None,
+        )
+
+    # Reaching the target-reuse setup proves the guard passed.
+    def _stop(*args, **kwargs):
+        raise RuntimeError("sentinel")
+
+    monkeypatch.setattr(dfly_speculator, "get_model", lambda **kwargs: _Draft())
+    monkeypatch.setattr(dfly_speculator, "get_draft_load_config", lambda config: None)
+    monkeypatch.setattr(
+        dfly_speculator.VllmConfig,
+        "get_quantization_config",
+        staticmethod(lambda *args: None),
+    )
+    monkeypatch.setattr(
+        dfly_speculator, "maybe_share_target_embed", lambda *args: None
+    )
+    monkeypatch.setattr(dfly_speculator, "HYV4DFlyTargetReuse", _stop)
+
+    speculator = object.__new__(dfly_speculator.HYV4DFlySpeculator)
+    speculator.draft_model_cls = _Draft  # type: ignore[misc]
+    speculator.draft_model_config = SimpleNamespace()
+    speculator._draft_vllm_config = SimpleNamespace(quant_config=None)
+    speculator.dtype = torch.bfloat16
+    speculator.enable_adaptive_verification = False
+    speculator.vllm_config = SimpleNamespace(
+        kv_transfer_config=(
+            SimpleNamespace(kv_connector=connector) if connector else None
+        ),
+    )
+    target = SimpleNamespace(model=SimpleNamespace())
+
+    match = "sentinel" if allowed else "supported for Hy4.1 only"
+    with pytest.raises((RuntimeError, ValueError), match=match):
+        speculator.load_draft_model(target, set())  # type: ignore[arg-type]
