@@ -71,6 +71,7 @@ from vllm.renderers.params import (
     apply_max_tokenize_tokens,
     resolve_max_tokenize_tokens,
 )
+from vllm.utils.mistral import is_mistral_tokenizer
 
 logger = init_logger(__name__)
 
@@ -294,6 +295,9 @@ class AnthropicServingMessages(OpenAIServingChat):
             default_chat_template_kwargs=default_chat_template_kwargs,
         )
         self._merge_inline_system = self._should_merge_inline_system(online_renderer)
+        self._is_mistral_tokenizer = is_mistral_tokenizer(
+            online_renderer.renderer.tokenizer
+        )
         self.disabled_thinking_effort_resolver = DisabledThinkingEffortResolver(
             online_renderer, disabled_thinking_effort
         )
@@ -450,6 +454,7 @@ class AnthropicServingMessages(OpenAIServingChat):
         *,
         merge_inline_system: bool = False,
         disabled_thinking_effort: AnthropicDisabledThinkingEffort = "none",
+        inject_thinking_template_kwarg: bool = True,
     ) -> ChatCompletionRequest:
         """Convert Anthropic message format to OpenAI format."""
         openai_messages: list[dict[str, Any]] = []
@@ -464,7 +469,11 @@ class AnthropicServingMessages(OpenAIServingChat):
             openai_messages,
             merge_inline_system=merge_inline_system,
         )
-        req = cls._build_base_request(anthropic_request, openai_messages)
+        req = cls._build_base_request(
+            anthropic_request,
+            openai_messages,
+            inject_thinking_template_kwarg=inject_thinking_template_kwarg,
+        )
         cls._handle_streaming_options(req, anthropic_request)
         cls._handle_output_config(req, anthropic_request)
         cls._handle_thinking(req, anthropic_request, disabled_thinking_effort)
@@ -743,9 +752,16 @@ class AnthropicServingMessages(OpenAIServingChat):
         cls,
         anthropic_request: AnthropicMessagesRequest | AnthropicCountTokensRequest,
         openai_messages: list[dict[str, Any]],
+        *,
+        inject_thinking_template_kwarg: bool = True,
     ) -> ChatCompletionRequest:
         """Build base ChatCompletionRequest."""
-        chat_template_kwargs = cls._resolve_chat_template_kwargs(anthropic_request)
+        if inject_thinking_template_kwarg:
+            chat_template_kwargs: dict[str, Any] | None = (
+                cls._resolve_chat_template_kwargs(anthropic_request)
+            )
+        else:
+            chat_template_kwargs = anthropic_request.chat_template_kwargs or None
         if isinstance(anthropic_request, AnthropicCountTokensRequest):
             return _CountTokensChatRequest(
                 model=anthropic_request.model,
@@ -955,6 +971,7 @@ class AnthropicServingMessages(OpenAIServingChat):
             request,
             merge_inline_system=self._merge_inline_system,
             disabled_thinking_effort=disabled_thinking_effort,
+            inject_thinking_template_kwarg=not self._is_mistral_tokenizer,
         )
         if logger.isEnabledFor(logging.DEBUG):
             logger.debug("Convert to OpenAI request %s", chat_req.model_dump_json())
@@ -1376,6 +1393,7 @@ class AnthropicServingMessages(OpenAIServingChat):
             request,
             merge_inline_system=self._merge_inline_system,
             disabled_thinking_effort=disabled_thinking_effort,
+            inject_thinking_template_kwarg=not self._is_mistral_tokenizer,
         )
         result = await self.render_chat_request(
             chat_req,
