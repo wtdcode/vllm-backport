@@ -16,7 +16,7 @@ import json
 from argparse import Namespace
 from http import HTTPStatus
 from types import SimpleNamespace
-from typing import Annotated
+from typing import Annotated, Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -2734,3 +2734,194 @@ class TestThinkingConfigMapping:
         kwargs = self._kwargs(chat_template_kwargs={"enable_thinking": True})
         assert "thinking" not in kwargs
         assert kwargs["enable_thinking"] is True
+
+
+class TestMistralThinkingTemplateKwargs:
+    """Mistral tokenizers reject `chat_template_kwargs`, so `/v1/messages` and
+    `/v1/messages/count_tokens` must not inject the fork's `thinking` kwarg.
+    """
+
+    @staticmethod
+    def _make_handler(tokenizer: Any) -> AnthropicServingMessages:
+        renderer = MagicMock()
+        renderer.tokenizer = tokenizer
+        renderer.render_messages.side_effect = ValueError
+        model_config = SimpleNamespace(
+            model="test-model",
+            max_model_len=4096,
+            hf_config=SimpleNamespace(model_type="mistral"),
+            generation_config="vllm",
+            get_diff_sampling_param=lambda: {},
+        )
+        engine_client = SimpleNamespace(
+            model_config=model_config,
+            renderer=renderer,
+            input_processor=MagicMock(),
+            vllm_config=None,
+        )
+        online_renderer = SimpleNamespace(
+            renderer=renderer,
+            chat_template=None,
+            chat_template_content_format="auto",
+            default_chat_template_kwargs={},
+            model_config=model_config,
+        )
+        return AnthropicServingMessages(
+            engine_client=engine_client,
+            models=MagicMock(),
+            response_role="assistant",
+            online_renderer=online_renderer,
+            request_logger=None,
+            chat_template=None,
+            chat_template_content_format="auto",
+        )
+
+    @pytest.mark.parametrize(
+        "thinking",
+        [
+            pytest.param(None, id="omitted"),
+            pytest.param({"type": "disabled"}, id="disabled"),
+            pytest.param(
+                {"type": "enabled", "budget_tokens": 1024},
+                id="enabled",
+            ),
+            pytest.param({"type": "adaptive"}, id="adaptive"),
+            pytest.param({"type": "between_tools"}, id="between_tools"),
+        ],
+    )
+    @pytest.mark.parametrize(
+        "request_cls", [AnthropicMessagesRequest, AnthropicCountTokensRequest]
+    )
+    def test_no_injection_leaves_chat_template_kwargs_none(self, request_cls, thinking):
+        from vllm.tokenizers.mistral import validate_request_params
+
+        extra: dict[str, Any] = {}
+        if request_cls is AnthropicMessagesRequest:
+            extra["max_tokens"] = 4096
+        if thinking is not None:
+            extra["thinking"] = thinking
+        req = request_cls(
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+            **extra,
+        )
+
+        chat_req = _convert(req, inject_thinking_template_kwarg=False)
+        assert chat_req.chat_template_kwargs is None
+        validate_request_params(chat_req)
+
+    @pytest.mark.parametrize(
+        "request_cls", [AnthropicMessagesRequest, AnthropicCountTokensRequest]
+    )
+    def test_no_injection_preserves_explicit_chat_template_kwargs(self, request_cls):
+        from vllm.tokenizers.mistral import validate_request_params
+
+        extra: dict[str, Any] = {
+            "thinking": {"type": "adaptive"},
+            "chat_template_kwargs": {"custom_flag": True},
+        }
+        if request_cls is AnthropicMessagesRequest:
+            extra["max_tokens"] = 4096
+        req = request_cls(
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+            **extra,
+        )
+
+        chat_req = _convert(req, inject_thinking_template_kwarg=False)
+        assert chat_req.chat_template_kwargs == {"custom_flag": True}
+        with pytest.raises(
+            VLLMValidationError,
+            match="chat_template is not supported for Mistral tokenizers",
+        ):
+            validate_request_params(chat_req)
+
+    def test_no_injection_treats_empty_chat_template_kwargs_as_none(self):
+        req = _make_request(
+            [{"role": "user", "content": "hi"}],
+            chat_template_kwargs={},
+        )
+        chat_req = _convert(req, inject_thinking_template_kwarg=False)
+        assert chat_req.chat_template_kwargs is None
+
+    def test_none_tokenizer_is_not_mistral(self):
+        handler = self._make_handler(None)
+        assert handler._is_mistral_tokenizer is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_mistral", [True, False])
+    async def test_create_messages_gates_thinking_kwarg_by_tokenizer(
+        self, monkeypatch, is_mistral
+    ):
+        from vllm.tokenizers.mistral import MistralTokenizer, validate_request_params
+
+        tokenizer = object.__new__(MistralTokenizer) if is_mistral else MagicMock()
+        handler = self._make_handler(tokenizer)
+        assert handler._is_mistral_tokenizer is is_mistral
+
+        spy = MagicMock(wraps=AnthropicServingMessages.to_chat_completion_request)
+        monkeypatch.setattr(handler, "to_chat_completion_request", spy)
+        fake_response = ChatCompletionResponse(
+            id="chatcmpl-test",
+            model="test-model",
+            choices=[
+                ChatCompletionResponseChoice(
+                    index=0,
+                    message=ChatMessage(role="assistant", content="hello"),
+                    finish_reason="stop",
+                )
+            ],
+            usage=UsageInfo(prompt_tokens=5, completion_tokens=1, total_tokens=6),
+        )
+        create_chat = AsyncMock(return_value=fake_response)
+        monkeypatch.setattr(handler, "create_chat_completion", create_chat)
+
+        request = _make_request([{"role": "user", "content": "hi"}])
+        response = await handler.create_messages(request)
+
+        assert isinstance(response, AnthropicMessagesResponse)
+        spy.assert_called_once()
+        assert spy.call_args.kwargs["inject_thinking_template_kwarg"] is (
+            not is_mistral
+        )
+        chat_req = create_chat.await_args.args[0]
+        if is_mistral:
+            assert chat_req.chat_template_kwargs is None
+            validate_request_params(chat_req)
+        else:
+            assert chat_req.chat_template_kwargs == {"thinking": False}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("is_mistral", [True, False])
+    async def test_count_tokens_gates_thinking_kwarg_by_tokenizer(
+        self, monkeypatch, is_mistral
+    ):
+        from vllm.tokenizers.mistral import MistralTokenizer, validate_request_params
+
+        tokenizer = object.__new__(MistralTokenizer) if is_mistral else MagicMock()
+        handler = self._make_handler(tokenizer)
+        assert handler._is_mistral_tokenizer is is_mistral
+
+        spy = MagicMock(wraps=AnthropicServingMessages.to_chat_completion_request)
+        monkeypatch.setattr(handler, "to_chat_completion_request", spy)
+        render_chat = AsyncMock(return_value=([], [{"prompt_token_ids": [1, 2, 3]}]))
+        monkeypatch.setattr(handler, "render_chat_request", render_chat)
+
+        request = AnthropicCountTokensRequest(
+            model="test-model",
+            messages=[{"role": "user", "content": "hi"}],
+        )
+        response = await handler.count_tokens(request)
+
+        assert isinstance(response, AnthropicCountTokensResponse)
+        assert response.input_tokens == 3
+        spy.assert_called_once()
+        assert spy.call_args.kwargs["inject_thinking_template_kwarg"] is (
+            not is_mistral
+        )
+        chat_req = render_chat.await_args.args[0]
+        if is_mistral:
+            assert chat_req.chat_template_kwargs is None
+            validate_request_params(chat_req)
+        else:
+            assert chat_req.chat_template_kwargs == {"thinking": False}
